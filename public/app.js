@@ -800,6 +800,8 @@ async function applyItems(body, btn) {
   } catch (e) {
     toast(e.message, true);
     if (e.code === 'STALE_PLAN' || e.code === 'NOT_PENDING' || e.code === 'NO_SUGGESTION') await refreshState();
+  } finally {
+    // 「全部采用并写入 / 全部采用建议」是固定按钮，不在列表重绘范围内，无论成败都要恢复可点
     if (btn && btn.isConnected) {
       btn.disabled = false;
       btn.textContent = oldLabel;
@@ -1089,11 +1091,12 @@ async function applyPlan(btn) {
     toast(r.message || '已按方案写入 Steam');
   } catch (e) {
     toast(e.message, true);
+    if (['STALE_PLAN', 'NO_PLAN', 'NEED_STEAM_ID'].includes(e.code)) await refreshState();
+  } finally {
     if (btn && btn.isConnected) {
       btn.disabled = false;
       btn.textContent = oldLabel;
     }
-    if (['STALE_PLAN', 'NO_PLAN', 'NEED_STEAM_ID'].includes(e.code)) await refreshState();
   }
 }
 
@@ -1113,6 +1116,7 @@ async function discardPlan(btn) {
     toast(r.message || '已放弃当前方案');
   } catch (e) {
     toast(e.message, true);
+  } finally {
     if (btn && btn.isConnected) {
       btn.disabled = false;
       btn.textContent = oldLabel;
@@ -1183,7 +1187,8 @@ async function undoApply(applyId, btn) {
   } catch (e) {
     toast(e.message, true);
     if (['STEAM_RUNNING', 'NOT_FOUND', 'ALREADY_UNDONE', 'NOT_UNDOABLE'].includes(e.code)) await refreshState();
-    else if (btn && btn.isConnected) {
+  } finally {
+    if (btn && btn.isConnected) {
       btn.disabled = false;
       btn.textContent = oldLabel;
     }
@@ -1221,11 +1226,12 @@ async function restoreBackup(backupId, btn) {
     toast(r.message || '已从备份恢复');
   } catch (e) {
     toast(e.message, true);
+    if (['STALE_PLAN', 'BAD_BACKUP', 'NEED_STEAM_ID'].includes(e.code)) await refreshState();
+  } finally {
     if (btn && btn.isConnected) {
       btn.disabled = false;
       btn.textContent = oldLabel;
     }
-    if (['STALE_PLAN', 'BAD_BACKUP', 'NEED_STEAM_ID'].includes(e.code)) await refreshState();
   }
 }
 
