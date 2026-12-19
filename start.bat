@@ -62,7 +62,9 @@ set "NODE_MAJOR=0"
 for /f "tokens=1 delims=." %%V in ('node -p "process.versions.node" 2^>nul') do set "NODE_MAJOR=%%V"
 if %NODE_MAJOR% LSS 22 goto :old_node
 
-if not exist "node_modules\classic-level" (
+if not exist "node_modules\classic-level" set "NEED_INSTALL=1"
+if not exist "node_modules\undici" set "NEED_INSTALL=1"
+if defined NEED_INSTALL (
   echo 首次运行：正在安装依赖，需要联网，请稍候...
   call npm install --no-audit --no-fund
   if errorlevel 1 (

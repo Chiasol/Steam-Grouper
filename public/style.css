@@ -109,7 +109,16 @@ code { background: #eef1f5; padding: 1px 5px; border-radius: 4px; font-size: 12.
   background: var(--card); border: 1px solid var(--line); border-radius: var(--radius);
   padding: 14px 16px; box-shadow: var(--shadow);
   display: flex; flex-direction: column; gap: 2px; min-width: 0;
+  font-family: inherit; color: inherit; text-align: left;
 }
+.stat-link {
+  appearance: none; width: 100%; cursor: pointer;
+  transition: border-color .12s, box-shadow .12s, transform .12s;
+}
+.stat-link:hover { border-color: #b9c6d8; box-shadow: 0 2px 6px rgba(16, 24, 40, .08); }
+.stat-link:hover .stat-label { color: var(--primary); }
+.stat-link:focus-visible { outline: 2px solid #bfdbfe; outline-offset: 2px; border-color: var(--primary); }
+.stat-link:active { transform: translateY(1px); }
 .stat-accent { border-color: #c7d9fb; background: linear-gradient(180deg, #f6f9ff, #fff); }
 .stat-num { font-size: 26px; font-weight: 700; line-height: 1.15; letter-spacing: -.02em; font-variant-numeric: tabular-nums; }
 .stat-accent .stat-num { color: var(--primary); }
@@ -136,7 +145,8 @@ code { background: #eef1f5; padding: 1px 5px; border-radius: 4px; font-size: 12.
 .panel-head { display: flex; justify-content: space-between; align-items: flex-start; gap: 16px; margin-bottom: 12px; }
 .panel-head h2 { font-size: 16.5px; margin-bottom: 3px; }
 .hint { font-size: 12.5px; color: var(--text-2); }
-.panel-actions { display: flex; gap: 8px; flex: none; }
+.panel-actions { display: flex; align-items: center; gap: 8px; flex: none; }
+.save-state { margin: 0; color: var(--amber); font-weight: 550; }
 
 .groups-summary { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; margin-bottom: 14px; font-size: 12.5px; color: var(--text-2); }
 .chip {
@@ -333,9 +343,7 @@ textarea.code { font-family: ui-monospace, SFMono-Regular, Consolas, monospace; 
 /* 顶栏「退出程序」：平时低调，悬停时提示为危险操作 */
 .btn-quit:hover { background: var(--red-soft); border-color: #f3c6c6; color: var(--red); }
 .chip-hint { background: #fff7ed; color: #b45309; }
-.ignored-block { margin: 14px 0 10px; padding-top: 12px; border-top: 1px dashed var(--line); }
-.ignored-block h4 { font-size: 13px; margin-bottom: 4px; }
-.ignored-list { display: flex; flex-direction: column; gap: 6px; margin-top: 8px; }
+.ignored-list { display: flex; flex-direction: column; gap: 6px; margin-top: 4px; }
 .ignored-row {
   display: flex; align-items: center; flex-wrap: wrap; gap: 8px;
   padding: 6px 10px; background: #f8fafc; border: 1px solid var(--line); border-radius: 8px; font-size: 12.5px;
@@ -392,4 +400,75 @@ textarea.code { font-family: ui-monospace, SFMono-Regular, Consolas, monospace; 
 .bye-card p {
   margin: 8px 0;
   color: var(--text-2);
+}
+
+/* ---------- 记录与备份 ---------- */
+.record-card + .record-card { margin-top: 14px; }
+.record-card .table-wrap { margin-top: 8px; box-shadow: none; }
+.record-card .field-hint { margin-bottom: 0; }
+
+/* ---------- 自动分组（按规则重置并重新分组） ---------- */
+.auto-grid { display: grid; grid-template-columns: minmax(0, 330px) minmax(0, 1fr); gap: 14px; align-items: start; }
+.auto-grid .set-card { min-width: 0; }
+.auto-grid textarea { width: 100%; min-height: 190px; margin-bottom: 8px; }
+.auto-grid .field-row.wrap { margin-bottom: 8px; }
+.auto-grid .help ul { margin: 8px 0 4px; padding-left: 18px; }
+.auto-grid .help li { margin-bottom: 4px; }
+.field-hint.err { color: var(--red); }
+
+.plan { display: flex; flex-direction: column; gap: 8px; }
+.plan-meta { font-size: 12px; color: var(--text-3); }
+.plan-stats { display: flex; flex-wrap: wrap; gap: 6px; }
+.plan-old { font-size: 12.5px; color: var(--text-2); display: flex; flex-wrap: wrap; align-items: center; gap: 5px; }
+.plan-warnings {
+  list-style: none; margin: 0; padding: 8px 10px;
+  background: var(--amber-soft); border: 1px solid #f5d9a8; border-radius: 9px;
+  color: #7c3d06; font-size: 12.5px; display: flex; flex-direction: column; gap: 4px;
+}
+.plan-rules { margin: 0; }
+.plan-rules-text { white-space: pre-wrap; word-break: break-word; margin-top: 6px; font-size: 12.5px; color: #3c4757; }
+.plan-tools { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
+.plan-groups { display: flex; flex-direction: column; gap: 7px; }
+.plan-group { background: #f8fafc; border: 1px solid var(--line-soft); border-radius: 9px; padding: 7px 10px; }
+.plan-group summary { cursor: pointer; display: flex; flex-wrap: wrap; align-items: center; gap: 7px; list-style: none; font-size: 13.5px; font-weight: 650; }
+.plan-group summary::-webkit-details-marker { display: none; }
+.plan-group summary::before { content: "▸"; color: var(--text-3); font-size: 11px; font-weight: 400; }
+.plan-group[open] summary::before { content: "▾"; }
+.plan-group-body { margin-top: 7px; display: flex; flex-direction: column; gap: 7px; }
+.pg-desc { font-size: 12.5px; color: #334155; }
+.plan-members { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 4px; }
+.plan-member {
+  display: flex; flex-wrap: wrap; align-items: baseline; gap: 6px;
+  font-size: 12.5px; padding: 4px 8px; background: #fff; border: 1px solid var(--line-soft); border-radius: 6px;
+}
+.pm-name { font-weight: 600; }
+.pm-time { color: var(--text-3); font-size: 11.5px; font-variant-numeric: tabular-nums; }
+.pm-reason { flex-basis: 100%; color: var(--text-2); font-size: 12px; }
+.plan-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin-top: 4px; padding-top: 10px; border-top: 1px dashed var(--line); }
+.plan-engine-warn { margin-bottom: 0; }
+.plan-empty { padding: 26px 18px; }
+
+.backup-list { display: flex; flex-direction: column; gap: 6px; margin: 8px 0 12px; }
+.backup-row {
+  display: flex; flex-wrap: wrap; align-items: center; gap: 8px;
+  padding: 6px 10px; background: #f8fafc; border: 1px solid var(--line-soft); border-radius: 8px; font-size: 12.5px;
+}
+.bk-time { font-weight: 600; font-variant-numeric: tabular-nums; }
+.bk-reason { color: #3c4757; flex: 1 1 160px; min-width: 0; word-break: break-word; }
+.bk-id { color: var(--text-3); font-size: 11.5px; font-family: ui-monospace, SFMono-Regular, Consolas, monospace; }
+.backup-row .backup-actions { margin-left: auto; display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
+.apply-row .btn { margin-left: auto; }
+
+.apply-title { font-size: 12.5px; color: var(--text-2); margin: 12px 0 6px; }
+.apply-list { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 4px; }
+.apply-row {
+  display: flex; flex-wrap: wrap; align-items: baseline; gap: 6px;
+  padding: 5px 8px; background: #f8fafc; border: 1px solid var(--line-soft); border-radius: 7px; font-size: 12.5px;
+}
+.apply-kind { font-weight: 600; color: var(--primary); white-space: nowrap; }
+.apply-time { color: var(--text-3); font-size: 11.5px; white-space: nowrap; font-variant-numeric: tabular-nums; }
+.apply-sum { color: #3c4757; flex: 1 1 220px; min-width: 0; word-break: break-word; }
+
+@media (max-width: 860px) {
+  .auto-grid { grid-template-columns: 1fr; }
 }

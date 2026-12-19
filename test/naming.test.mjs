@@ -3,13 +3,15 @@ import assert from 'node:assert/strict';
 import http from 'node:http';
 import {
   analyzeNamingStyle,
+  createGroupNameAllocator,
   describeNamingConvention,
   namingIssue,
   pickNewGroupName,
+  resolveExistingGroupName,
 } from '../server/naming.js';
-import { rulesSuggest } from '../server/engine.js';
+import { parseSuggestionPayload, rulesSuggest } from '../server/engine.js';
 import { generateSuggestions } from '../server/suggest-runner.js';
-import { buildAnalyzeUserPrompt } from '../server/overview.js';
+import { buildAnalyzeUserPrompt, parseAnalyzePayload } from '../server/overview.js';
 import { defaultConfig } from '../server/store.js';
 
 const REAL_EN = [
@@ -317,4 +319,185 @@ test('buildAnalyzeUserPrompt: 按预期重新分类的提示词也带上【现�
   assert.match(user, /【现有分组命名规律】/);
   assert.match(user, /全部为英文/);
   assert.match(user, /【玩家的预期】\n只收动作类游戏/);
+});
+
+const NUMBERED_EN = ['05 | Action Adventure', '08 | Co-op Party', '09 | Strategy & Sim', '12 | Puzzle Gems'];
+
+test('编号前缀分组：识别编号规律，匹配现有分组忽略编号前缀，提示词写清编号规则', () => {
+  const st = analyzeNamingStyle(NUMBERED_EN);
+  assert.ok(st.series);
+  assert.equal(st.series.kind, 'plain');
+  assert.equal(st.series.sep, ' | ');
+  assert.equal(st.series.padded, true);
+  assert.equal(st.series.width, 2);
+  assert.equal(st.series.max, 12);
+  assert.equal(st.series.next, 13);
+  assert.equal(st.language, 'en');
+  assert.equal(st.casing, 'title');
+
+  // 模型漏写 / 写错编号前缀时，按核心词归入现有分组
+  assert.equal(resolveExistingGroupName('Strategy & Sim', NUMBERED_EN), '09 | Strategy & Sim');
+  assert.equal(resolveExistingGroupName('strategy & sim', NUMBERED_EN), '09 | Strategy & Sim');
+  assert.equal(resolveExistingGroupName('09 | Strategy & Sim', NUMBERED_EN), '09 | Strategy & Sim');
+  assert.equal(resolveExistingGroupName('Co-op Party', NUMBERED_EN), '08 | Co-op Party');
+  assert.equal(resolveExistingGroupName('Roguelite', NUMBERED_EN), '');
+
+  const conv = describeNamingConvention(NUMBERED_EN);
+  assert.match(conv, /编号前缀/);
+  assert.match(conv, /09 \| Strategy & Sim/);
+  assert.match(conv, /不要当作新分组/);
+  assert.match(conv, /不要自己编造编号/);
+
+  // 命名校验只看主题词：省略编号不算违规，主题词违规仍会提示
+  assert.equal(namingIssue('Strategy & Sim', NUMBERED_EN), null);
+  assert.equal(namingIssue('13 | Strategy & Sim', NUMBERED_EN), null);
+  assert.match(namingIssue('策略模拟', NUMBERED_EN), /不应使用中文/);
+  // 非编号分组不会误判出编号约定
+  assert.equal(analyzeNamingStyle(REAL_EN).series, null);
+});
+
+test('createGroupNameAllocator: 新组名按现有编号与大小写规律补齐，同主题共用一个组名', () => {
+  const alloc = createGroupNameAllocator(NUMBERED_EN);
+  assert.deepEqual(alloc.normalize('Strategy & Sim'), { group: '09 | Strategy & Sim', isNewGroup: false });
+  assert.deepEqual(alloc.normalize('cozy puzzles'), { group: '13 | Cozy Puzzles', isNewGroup: true });
+  // 同一核心词（无论是否带编号）复用同一个分配结果，不重复占号
+  assert.deepEqual(alloc.normalize('Cozy Puzzles'), { group: '13 | Cozy Puzzles', isNewGroup: true });
+  assert.deepEqual(alloc.normalize('13 | Cozy Puzzles'), { group: '13 | Cozy Puzzles', isNewGroup: true });
+  assert.deepEqual(alloc.normalize('Horror'), { group: '14 | Horror', isNewGroup: true });
+
+  // 整套重置分组时从 01 起编号
+  const reset = createGroupNameAllocator(NUMBERED_EN, { restartNumber: true });
+  assert.deepEqual(reset.normalize('Roguelite'), { group: '01 | Roguelite', isNewGroup: true });
+  assert.deepEqual(reset.normalize('Horror'), { group: '02 | Horror', isNewGroup: true });
+
+  // 没有编号约定的中文学组名保持原样
+  const zh = createGroupNameAllocator(['动作', '解谜']);
+  assert.deepEqual(zh.normalize('策略'), { group: '策略', isNewGroup: true });
+});
+
+test('parseSuggestionPayload: 漏写编号前缀的现有分组不再被标成「建议新分组」', () => {
+  const text = JSON.stringify({
+    suggestions: [
+      { appid: 1, group: 'Strategy & Sim', new_group: true, confidence: 'medium', reason: '题材接近' },
+      { appid: 2, group: '09 | Strategy & Sim', new_group: false, confidence: 'medium', reason: '同类' },
+      { appid: 3, group: 'Roguelite', new_group: true, confidence: 'medium', reason: '现有分组没有' },
+    ],
+  });
+  const m = parseSuggestionPayload(text, { appids: [1, 2, 3], groupNames: NUMBERED_EN });
+  assert.equal(m.get(1).group, '09 | Strategy & Sim');
+  assert.equal(m.get(1).isNewGroup, false); // 即使模型标了 new_group=true，命中现有分组也以现有分组为准
+  assert.equal(m.get(2).group, '09 | Strategy & Sim');
+  assert.equal(m.get(2).isNewGroup, false);
+  assert.equal(m.get(3).group, 'Roguelite');
+  assert.equal(m.get(3).isNewGroup, true);
+});
+
+test('LLM 引擎：编号前缀现有分组下，漏写前缀的归入现有组，新组名自动补齐编号', async () => {
+  const calls = [];
+  const { server, port } = await startMockLLM(({ body }) => {
+    const user = body.messages[1].content;
+    const ids = [...new Set([...user.matchAll(/appid=(\d+)/g)].map((m) => Number(m[1])))];
+    calls.push({ user, ids });
+    const suggestions = ids.map((appid) =>
+      appid === 300
+        ? { appid, group: 'Strategy & Sim', new_group: true, confidence: 'medium', reason: '微策略经营，与策略模拟组贴近' }
+        : appid === 301
+          ? { appid, group: 'Roguelite', new_group: true, confidence: 'medium', reason: '现有分组没有肉鸽类' }
+          : { appid, group: 'Deckbuilder', new_group: true, confidence: 'medium', reason: '卡牌构筑新主题' },
+    );
+    return { json: { choices: [{ message: { content: JSON.stringify({ suggestions }) } }] } };
+  });
+  try {
+    const config = defaultConfig();
+    config.engine = 'llm';
+    config.llm.baseUrl = `http://127.0.0.1:${port}/v1`;
+    config.llm.model = 'mock';
+    const { results, errors } = await generateSuggestions({
+      config,
+      db: mkDb(),
+      candidates: [
+        { appid: 300, name: 'Kingdom Two Crowns', playtime: 0, mode: 'new', currentGroups: [] },
+        { appid: 301, name: 'Rogue Game', playtime: 0, mode: 'new', currentGroups: [] },
+        { appid: 302, name: 'Card Game', playtime: 0, mode: 'new', currentGroups: [] },
+      ],
+      groupViews: [
+        { name: '05 | Action Adventure', appids: [100, 101] },
+        { name: '09 | Strategy & Sim', appids: [200, 201] },
+      ],
+      ownedMap: new Map([
+        [100, { appid: 100, name: 'A', playtime: 10 }],
+        [101, { appid: 101, name: 'B', playtime: 10 }],
+        [200, { appid: 200, name: 'C', playtime: 10 }],
+        [201, { appid: 201, name: 'D', playtime: 10 }],
+      ]),
+    });
+    assert.equal(errors.length, 0);
+    assert.equal(calls.length, 1); // 新组名主题词本身合规，无需重问
+    // 提示词带上了编号前缀约定
+    assert.match(calls[0].user, /编号前缀/);
+    assert.match(calls[0].user, /09 \| Strategy & Sim/);
+    // 漏写编号前缀 → 归入现有分组
+    assert.equal(results.get(300).group, '09 | Strategy & Sim');
+    assert.equal(results.get(300).isNewGroup, false);
+    // 真正的新分组自动补上后续编号（现有最大 09 → 10、11），且不重复占号
+    assert.equal(results.get(301).group, '10 | Roguelite');
+    assert.equal(results.get(301).isNewGroup, true);
+    assert.equal(results.get(302).group, '11 | Deckbuilder');
+    assert.equal(results.get(302).isNewGroup, true);
+  } finally {
+    server.close();
+  }
+});
+
+test('规则引擎：编号前缀现有分组下，相似候选归入现有组，新组名带同格式编号', () => {
+  const metas = new Map([
+    [100, { genres: ['动作'], tags: ['Roguelike', 'Hack and Slash'] }],
+    [101, { genres: ['动作'], tags: ['Roguelike', 'Rogue-lite'] }],
+    [200, { genres: ['休闲'], tags: ['Puzzle', 'Relaxing'] }],
+    [201, { genres: ['休闲'], tags: ['Puzzle', 'Cozy'] }],
+    [3, { genres: ['恐怖'], tags: ['Horror', 'Survival Horror'] }],
+    [4, { genres: ['休闲'], tags: ['Puzzle', 'Relaxing', 'Cozy'] }],
+  ]);
+  const groups = [
+    { name: '05 | Roguelite', members: [100, 101] },
+    { name: '12 | Puzzle Gems', members: [200, 201] },
+  ];
+  const res = rulesSuggest({
+    candidates: [
+      { appid: 3, name: 'Spooky' },
+      { appid: 4, name: 'Puzzle New' },
+    ],
+    groups,
+    metas,
+    minScore: 0.1,
+  });
+  assert.equal(res.get(4).group, '12 | Puzzle Gems');
+  assert.equal(res.get(4).isNewGroup, false);
+  assert.equal(res.get(3).group, '13 | Horror');
+  assert.equal(res.get(3).isNewGroup, true);
+});
+
+test('parseAnalyzePayload: 编号分组下省略编号归入现有组，新组名自动补编号，改名保留原编号', () => {
+  const text = JSON.stringify({
+    suggested_name: 'Strategy',
+    name_reason: '收窄为策略',
+    description: '策略与模拟经营',
+    members: [
+      { appid: 1, action: 'move', to_group: 'Co-op Party', reason: '更适合派对合作' },
+      { appid: 2, action: 'move', to_group: 'Roguelite', reason: '新的肉鸽主题' },
+    ],
+    new_games: [],
+  });
+  const p = parseAnalyzePayload(text, {
+    name: '09 | Strategy & Sim',
+    memberIds: [1, 2],
+    newIds: [],
+    existingNames: NUMBERED_EN,
+  });
+  assert.equal(p.suggestedName, '09 | Strategy');
+  const byId = new Map(p.members.map((m) => [m.appid, m]));
+  assert.equal(byId.get(1).toGroup, '08 | Co-op Party');
+  assert.equal(byId.get(1).isNewGroup, false);
+  assert.equal(byId.get(2).toGroup, '13 | Roguelite');
+  assert.equal(byId.get(2).isNewGroup, true);
 });

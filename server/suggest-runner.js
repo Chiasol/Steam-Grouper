@@ -1,5 +1,5 @@
 import { callLLM, parseSuggestionPayload, rulesSuggest, isLazyKeep } from './engine.js';
-import { analyzeNamingStyle, namingIssue } from './naming.js';
+import { analyzeNamingStyle, createGroupNameAllocator, namingIssue } from './naming.js';
 
 export const CORRECTION_NOTE = `上一轮把下列游戏以「与现有分组都不贴合 / 没有更合适」之类的理由留在了它们的当前分组，这不符合要求。请重新判断这些游戏：
 - 当前分组只是现状，不是默认答案；只有它确实贴合该游戏的核心玩法与题材时才保留。
@@ -204,6 +204,8 @@ export async function generateSuggestions({ config, db, candidates, groupViews, 
   if (config.engine === 'llm') {
     const batchSize = Math.max(5, Math.min(40, Number(config.scan.batchSize) || 20));
     const batches = chunk(enriched, batchSize);
+    // 整轮扫描共用一个分配器：新分组名按现有编号/大小写规律补齐，同一主题跨批次也得到同一个组名
+    const alloc = createGroupNameAllocator(groupViews.map((g) => g.name));
     for (let i = 0; i < batches.length; i++) {
       const batch = batches[i];
       // 每批单独构建分组摘要：把本批待判游戏从「代表示例」里排除，避免模型看到“它已经是示例”而默认保留
@@ -234,7 +236,9 @@ export async function generateSuggestions({ config, db, candidates, groupViews, 
       await repairNewGroupNames({ config, batch, parsed, groupsForPrompt, groupViews });
       for (const c of batch) {
         const r = parsed.get(c.appid);
-        if (r) results.set(c.appid, { ...r, engine: 'llm' });
+        if (!r) continue;
+        const n = alloc.normalize(r.group);
+        results.set(c.appid, { ...r, group: n.group, isNewGroup: n.isNewGroup, engine: 'llm' });
       }
     }
   } else {
@@ -249,7 +253,15 @@ export async function generateSuggestions({ config, db, candidates, groupViews, 
       if (m) metas.set(id, m);
     }
     const res = rulesSuggest({ candidates: enriched, groups: groupsArg, metas, minScore });
-    for (const [appid, r] of res) results.set(appid, r);
+    const alloc = createGroupNameAllocator(groupViews.map((g) => g.name));
+    for (const [appid, r] of res) {
+      if (!r.group) {
+        results.set(appid, r);
+        continue;
+      }
+      const n = alloc.normalize(r.group);
+      results.set(appid, { ...r, group: n.group, isNewGroup: n.isNewGroup });
+    }
   }
   return { results, errors };
 }

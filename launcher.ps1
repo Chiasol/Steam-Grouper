@@ -161,8 +161,29 @@ function Find-Node {
 }
 
 function Test-DepsReady {
-  & $node --input-type=module -e "import('classic-level').then(()=>process.exit(0)).catch(()=>process.exit(2))" *> $null
+  & $node --input-type=module -e "import('classic-level').then(()=>import('undici')).then(()=>process.exit(0)).catch(()=>process.exit(2))" *> $null
   return ($LASTEXITCODE -eq 0)
+}
+
+# 读取当前 Windows 用户的系统代理（Internet 选项），交给程序走代理访问 Steam；
+# 程序自己也会尝试读取，这里先读一次免得每次启动都去查注册表。
+function Get-SystemProxyUrl {
+  try {
+    $p = Get-ItemProperty 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Internet Settings' -ErrorAction SilentlyContinue
+    if (-not $p -or [int]$p.ProxyEnable -ne 1 -or -not $p.ProxyServer) { return '' }
+    $s = [string]$p.ProxyServer
+    if ($s -match '=') {
+      $map = @{}
+      foreach ($part in $s.Split(';')) {
+        $kv = $part.Split('=', 2)
+        if ($kv.Count -eq 2) { $map[$kv[0].Trim().ToLower()] = $kv[1].Trim() }
+      }
+      if ($map['https']) { $s = $map['https'] } elseif ($map['http']) { $s = $map['http'] } else { return '' }
+    }
+    if ($s -match '^socks') { return '' }
+    if ($s -notmatch '^https?://') { $s = 'http://' + $s }
+    return $s
+  } catch { return '' }
 }
 
 function Install-Deps {
@@ -287,6 +308,8 @@ if ($fromExplorer) { Hide-OwnConsole }
 
 # 隐藏窗口、直接启动 node server/index.js（不经过 cmd / start.bat）
 $env:SG_NO_OPEN = '1'
+$sysProxy = Get-SystemProxyUrl
+if ($sysProxy) { $env:SG_SYSTEM_PROXY = $sysProxy } else { Remove-Item Env:SG_SYSTEM_PROXY -ErrorAction SilentlyContinue }
 $proc = Start-Process -FilePath $node -ArgumentList 'server/index.js' -WorkingDirectory $base -WindowStyle Hidden -RedirectStandardOutput $outLog -RedirectStandardError $errLog -PassThru
 if (-not $proc) {
   Show-Box ("启动 node 失败。`r`n`r`n详细日志：" + $outLog) 'Exclamation'

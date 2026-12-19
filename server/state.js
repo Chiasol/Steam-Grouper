@@ -1,19 +1,24 @@
 import { isSteamRunning, detectSteamId } from './steam.js';
+import { listSteamBackups } from './steam-write.js';
 import { loadConfig, loadDb } from './store.js';
 import { computePending, transientHint } from './planner.js';
 import { buildOverview } from './overview.js';
 import { familyTokenInfo } from './family.js';
+import { getProxyInfo } from './net.js';
+import { createGroupNameAllocator } from './naming.js';
 
 function headerUrl(appid) {
   return `https://cdn.cloudflare.steamstatic.com/steam/apps/${appid}/header.jpg`;
 }
 
-function pickSuggestion(db, appid, mode) {
+function pickSuggestion(db, appid, mode, alloc) {
   const s = db.suggestions[String(appid)];
   if (!s || s.mode !== mode) return null;
+  const raw = s.group || '';
+  const n = raw && alloc ? alloc.normalize(raw) : { group: raw, isNewGroup: !!s.isNewGroup };
   return {
-    group: s.group || '',
-    isNewGroup: !!s.isNewGroup,
+    group: n.group,
+    isNewGroup: n.isNewGroup,
     confidence: s.confidence || 'low',
     reason: s.reason || '',
     engine: s.engine || '',
@@ -40,17 +45,20 @@ export function buildState() {
     groupedPerRun: config.scan.groupedPerRun,
   });
 
+  const groupNames = plan.groupViews.map((g) => g.name);
+  // 旧数据里可能存着省略编号前缀的组名：展示时按当前分组统一校正（命中现有分组 / 新组名补齐编号格式）
+  const nameAlloc = createGroupNameAllocator(groupNames);
   const pendingNew = plan.newGames.map((g) => ({
     ...g,
     headerUrl: headerUrl(g.appid),
     hint: transientHint(g.name),
-    suggestion: pickSuggestion(db, g.appid, 'new'),
+    suggestion: pickSuggestion(db, g.appid, 'new', nameAlloc),
   }));
   const pendingGrouped = plan.groupedThisRun.map((g) => ({
     ...g,
     headerUrl: headerUrl(g.appid),
     hint: transientHint(g.name),
-    suggestion: pickSuggestion(db, g.appid, 'grouped'),
+    suggestion: pickSuggestion(db, g.appid, 'grouped', nameAlloc),
   }));
 
   const ignoredSet = new Set(Object.keys(db.ignoredGames || {}).map(Number));
@@ -62,9 +70,24 @@ export function buildState() {
     else ownCount++;
   }
 
-  const groupNames = plan.groupViews.map((g) => g.name);
   const famMeta = db.family && typeof db.family === 'object' ? db.family : null;
   const tok = familyTokenInfo(config.familyToken);
+  const allApplies = Array.isArray(db.applies) ? db.applies : [];
+  // 能否「只撤销这一次采用」：新记录按 changes/localUndo 判断；旧记录有备份时由撤销逻辑按相邻备份推断
+  const isUndoable = (a) => {
+    if (!a || typeof a !== 'object' || a.kind !== 'suggestions' || a.undone) return false;
+    if (Array.isArray(a.changes)) return a.changes.length > 0 || (Number(a.kept) || 0) > 0;
+    return !!a.backupId;
+  };
+  const applies = allApplies.slice(0, 20).map((a) => {
+    if (!a || typeof a !== 'object') return a;
+    const { changes, localUndo, ...rest } = a;
+    return { ...rest, canUndo: isUndoable(a) };
+  });
+  const backups = listSteamBackups().map((b) => {
+    const linked = allApplies.find((a) => a && a.backupId === b.id && isUndoable(a));
+    return { ...b, undoApplyId: linked ? linked.id : '' };
+  });
 
   return {
     ok: true,
@@ -78,6 +101,7 @@ export function buildState() {
       llmConfigured: config.engine === 'rules' ? true : !!(config.llm.baseUrl && config.llm.model),
       hasGroups: groupNames.length > 0,
     },
+    network: getProxyInfo(),
     stats: {
       owned: ownCount,
       family: familyCount,
@@ -111,6 +135,9 @@ export function buildState() {
       .map((g) => ({ appid: g.appid, name: g.name || `#${g.appid}`, playtime: g.playtime || 0, at: g.at || '' }))
       .sort((a, b) => String(a.name).localeCompare(String(b.name), 'zh') || a.appid - b.appid),
     overview: buildOverview(db, config),
+    regroupPlan: db.regroupPlan && typeof db.regroupPlan === 'object' ? db.regroupPlan : null,
+    applies,
+    backups,
     history: [...db.runs].slice(-30).reverse(),
     warnings: db.warnings || [],
     config,

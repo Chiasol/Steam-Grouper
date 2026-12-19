@@ -8,7 +8,7 @@ function makeJwt(payload) {
   return `${b64({ alg: 'HS256', typ: 'JWT' })}.${b64(payload)}.sig`;
 }
 
-const ME = '76561198411460354';
+const ME = '76561198012345678';
 
 test('familyTokenInfo: 有效 / 过期 / 格式错误 / 空', () => {
   const now = 1_800_000_000_000;

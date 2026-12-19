@@ -1,3 +1,5 @@
+import { fetchWithRetry } from './net.js';
+
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
 export const META_TTL_MS = 45 * 24 * 3600 * 1000;
@@ -11,20 +13,22 @@ function cleanText(s, max) {
     .slice(0, max);
 }
 
-/** 抓一款游戏的商店资料：类型/简介来自 Steam 商店，标签来自 SteamSpy。任一失败仍尽量返回。 */
-export async function fetchGameMeta(appid) {
+/**
+ * 抓一款游戏的商店资料：类型/简介来自 Steam 商店，标签来自 SteamSpy。
+ * 两个源并行请求，都走网络层（代理 + 超时/5xx 重试）；任一失败仍尽量返回。
+ */
+export async function fetchGameMeta(appid, deps = {}) {
   const out = { tags: [], genres: [], desc: '' };
   let ok = false;
 
-  try {
-    const r = await fetch(
-      `https://store.steampowered.com/api/appdetails?appids=${appid}&l=schinese&cc=cn`,
-      {
-        signal: AbortSignal.timeout(12000),
-        headers: { 'Accept-Language': 'zh-CN,zh;q=0.9' },
-      },
-    );
-    if (r.ok) {
+  const storeTask = (async () => {
+    try {
+      const r = await fetchWithRetry(
+        `https://store.steampowered.com/api/appdetails?appids=${appid}&l=schinese&cc=cn`,
+        { headers: { 'Accept-Language': 'zh-CN,zh;q=0.9' } },
+        { fetchImpl: deps && deps.fetchImpl, attempts: 2, timeoutMs: 10000, delayMs: 600 },
+      );
+      if (!r.ok) return;
       const j = await r.json();
       const d = j && j[String(appid)] && j[String(appid)].data;
       if (d) {
@@ -33,14 +37,17 @@ export async function fetchGameMeta(appid) {
         out.desc = cleanText(d.short_description, 150);
         out.type = d.type || 'game';
       }
-    }
-  } catch {}
+    } catch {}
+  })();
 
-  try {
-    const r = await fetch(`https://steamspy.com/api.php?request=appdetails&appid=${appid}`, {
-      signal: AbortSignal.timeout(12000),
-    });
-    if (r.ok) {
+  const spyTask = (async () => {
+    try {
+      const r = await fetchWithRetry(
+        `https://steamspy.com/api.php?request=appdetails&appid=${appid}`,
+        {},
+        { fetchImpl: deps && deps.fetchImpl, attempts: 2, timeoutMs: 8000, delayMs: 600 },
+      );
+      if (!r.ok) return;
       const j = await r.json();
       if (j && j.tags && typeof j.tags === 'object') {
         ok = true;
@@ -49,9 +56,10 @@ export async function fetchGameMeta(appid) {
           .slice(0, 10)
           .map(([t]) => t);
       }
-    }
-  } catch {}
+    } catch {}
+  })();
 
+  await Promise.all([storeTask, spyTask]);
   return ok ? out : null;
 }
 

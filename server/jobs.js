@@ -87,3 +87,8 @@ export function getJob(id) {
   const job = jobs.get(String(id || ''));
   return job ? publicJob(job) : null;
 }
+
+/** 是否有后台任务正在运行（写盘类同步接口用来避免与扫描/方案任务冲突） */
+export function isJobActive() {
+  return !!(active && !active.done);
+}

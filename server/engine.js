@@ -4,6 +4,7 @@ import {
   analyzeNamingStyle,
   describeNamingConvention,
   pickNewGroupName,
+  resolveExistingGroupName,
 } from './naming.js';
 
 export function buildGroupsText(groups) {
@@ -127,18 +128,21 @@ export function parseSuggestionPayload(text, { appids, groupNames }) {
   if (!Array.isArray(list)) throw new Error('大模型输出的 JSON 里没有 suggestions 数组');
 
   const allowed = new Set(appids.map(Number));
-  const existingNames = new Set(groupNames || []);
+  const groupList = [...new Set((groupNames || []).map(String).filter(Boolean))];
+  const existingNames = new Set(groupList);
   const confSet = new Set(['high', 'medium', 'low']);
   const out = new Map();
   for (const raw of list) {
     if (!raw || typeof raw !== 'object') continue;
     const appid = Number(raw.appid ?? raw.appId ?? raw.id);
     if (!allowed.has(appid) || out.has(appid)) continue;
-    const group = String(raw.group ?? raw.collection ?? raw.category ?? '').trim().slice(0, 40);
-    if (!group) continue;
-    let isNewGroup = raw.new_group === true || raw.newGroup === true || raw.is_new === true;
-    if (existingNames.size === 0) isNewGroup = true;
-    else if (!existingNames.has(group)) isNewGroup = true;
+    const rawGroup = String(raw.group ?? raw.collection ?? raw.category ?? '').trim().slice(0, 60);
+    if (!rawGroup) continue;
+    // 现有分组匹配忽略编号前缀 / 大小写（如模型写「Strategy & Sim」而现有是「09 | Strategy & Sim」），
+    // 命中就归入现有分组；否则按实际是否在现有分组里判断是否新分组，不轻信 new_group 标记。
+    const canonical = resolveExistingGroupName(rawGroup, groupList);
+    const group = canonical || rawGroup.slice(0, 40);
+    const isNewGroup = existingNames.size === 0 ? true : !canonical;
     let confidence = String(raw.confidence || '').toLowerCase();
     if (!confSet.has(confidence)) confidence = 'medium';
     const reason = String(raw.reason || raw.why || '')

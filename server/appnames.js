@@ -7,6 +7,8 @@
  * db.removedNames，之后扫描不再重复请求；查不到或网络失败不影响扫描。
  */
 
+import { netFetch } from './net.js';
+
 /** 已从商店下架、公开接口查不到名称的 appid 兜底（名称来自 SteamDB） */
 export const REMOVED_NAME_FALLBACK = {
   760080: 'Hazardous Space',
@@ -23,7 +25,7 @@ export function fallbackRemovedName(appid) {
 
 /** 查单个 appid 的商店名称：成功返回名称，确认查不到返回 ''，网络/HTTP 失败返回 null */
 async function fetchStoreAppName(appid, deps = {}) {
-  const fetchImpl = deps.fetchImpl || fetch;
+  const fetchImpl = deps.fetchImpl || netFetch;
   const timeoutMs = Number(deps.timeoutMs) || 12000;
   let lastErr = null;
   for (let attempt = 0; attempt < 2; attempt++) {

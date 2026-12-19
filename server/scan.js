@@ -235,7 +235,7 @@ export async function resuggestAppid(appidRaw) {
   const game = db.games[String(appid)];
   if (!game) throw new UserError('库存里没有这款游戏，请先完整扫描一次。');
   if (db.ignoredGames && db.ignoredGames[String(appid)]) {
-    throw new UserError('这款游戏已被忽略，不再生成建议；如需重新生成，请先到「设置 → 数据」取消忽略。', 'IGNORED');
+    throw new UserError('这款游戏已被忽略，不再生成建议；如需重新生成，请先到「设置 → 已忽略的游戏」取消忽略。', 'IGNORED');
   }
 
   const owned = Object.entries(db.games).map(([id, g]) => ({

@@ -6,6 +6,7 @@
  * 不能用 Steam Web API Key 代替。
  */
 import { fetchOwnedGames } from './steam.js';
+import { netFetch, fetchWithRetry, netErrorReason } from './net.js';
 
 const DEFAULT_API_BASE = 'https://api.steampowered.com';
 
@@ -14,7 +15,7 @@ function apiBaseOf(deps) {
 }
 
 function fetchOf(deps) {
-  return (deps && deps.fetchImpl) || fetch;
+  return (deps && deps.fetchImpl) || netFetch;
 }
 
 function b64urlDecode(s) {
@@ -83,30 +84,16 @@ export function pickSharedGames(apps, opts = {}) {
 }
 
 async function apiGetJson(url, fetchImpl) {
-  let res = null;
-  let netErr = null;
-  // Steam 接口偶发连接超时：连续失败时重试 3 次，避免一次抖动就让令牌刷新失败、整轮沿用旧缓存
-  for (let attempt = 1; attempt <= 3; attempt++) {
-    try {
-      res = await fetchImpl(url, {
-        signal: AbortSignal.timeout(30000),
-        headers: { Accept: 'application/json', 'User-Agent': 'steam-grouper/1.0' },
-      });
-      netErr = null;
-      if (res.status >= 500 && attempt < 3) {
-        res = null;
-        await new Promise((r) => setTimeout(r, 700 * attempt));
-        continue;
-      }
-      break;
-    } catch (e) {
-      netErr = e;
-      res = null;
-      if (attempt < 3) await new Promise((r) => setTimeout(r, 700 * attempt));
-    }
-  }
-  if (!res) {
-    const err = new Error(`连接 Steam 家庭组接口失败（${(netErr && netErr.message) || '无响应'}）`);
+  let res;
+  try {
+    // Steam 接口偶发连接超时：统一走网络层重试（超时 / 网络错误 / 429 / 5xx）
+    res = await fetchWithRetry(
+      url,
+      { headers: { Accept: 'application/json', 'User-Agent': 'steam-grouper/1.0' } },
+      { fetchImpl, attempts: 3, timeoutMs: 30000, delayMs: 800 },
+    );
+  } catch (e) {
+    const err = new Error(`连接 Steam 家庭组接口失败（${netErrorReason(e)}，已尝试 3 次）`);
     err.code = 'FAMILY_NETWORK';
     throw err;
   }

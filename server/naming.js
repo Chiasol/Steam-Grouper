@@ -12,6 +12,191 @@ const PLACEHOLDER_RE =
 
 const SMALL_WORDS = new Set(['a', 'an', 'and', 'as', 'at', 'but', 'by', 'for', 'from', 'in', 'into', 'of', 'on', 'or', 'the', 'to', 'vs', 'with']);
 
+/** 分组名开头的编号前缀：「08 | Co-op Party」「01. 动作」「2 - 策略」「[03] 解谜」 */
+const SERIES_PLAIN_RE = /^\s*(\d{1,3})(\s*)([|｜:：.．、\-–—])(\s*)(\S[\s\S]*)$/;
+const SERIES_BRACKET_RE = /^\s*([\[【(（])\s*(\d{1,3})\s*([\]】)）])(\s*)(\S[\s\S]*)$/;
+
+/** 拆出分组名开头的编号前缀；没有则返回 null */
+export function parseSeriesPrefix(name) {
+  const raw = String(name == null ? '' : name).trim();
+  let m = raw.match(SERIES_PLAIN_RE);
+  if (m) {
+    const [, digits, sp1, punct, sp2, rest] = m;
+    return {
+      kind: 'plain',
+      num: Number(digits),
+      width: digits.length,
+      padded: digits.length > 1 && digits[0] === '0',
+      sep: `${sp1}${punct}${sp2}`,
+      rest: rest.trim(),
+    };
+  }
+  m = raw.match(SERIES_BRACKET_RE);
+  if (m) {
+    const [, open, digits, close, space, rest] = m;
+    return {
+      kind: 'bracket',
+      num: Number(digits),
+      width: digits.length,
+      padded: digits.length > 1 && digits[0] === '0',
+      open,
+      close,
+      space,
+      rest: rest.trim(),
+    };
+  }
+  return null;
+}
+
+/** 去掉编号前缀后的主题词；没有前缀时返回清理后的原文 */
+export function stripSeriesPrefix(name) {
+  const sp = parseSeriesPrefix(name);
+  return sp ? sp.rest : cleanGroupCore(name);
+}
+
+/** 按编号风格把数字格式化为前缀字符串（如 10 + ' | ' → "10 | "） */
+export function formatSeriesPrefix(series, num) {
+  const numStr = series.padded ? String(num).padStart(series.width || 2, '0') : String(num);
+  return series.kind === 'bracket'
+    ? `${series.open}${numStr}${series.close}${series.space || ' '}`
+    : `${numStr}${series.sep}`;
+}
+
+function cleanGroupCore(name) {
+  return String(name == null ? '' : name)
+    .replace(/^[\s"'“”‘’「」『』]+/, '')
+    .replace(/[\s"'“”‘’「」『』]+$/, '')
+    .replace(/\s+/g, ' ')
+    .trim()
+    .slice(0, 40);
+}
+
+/** 比较用的分组名键：去掉引号、编号前缀、首尾连接符，合并空白并转小写 */
+export function normalizeGroupKey(name) {
+  const core = stripSeriesPrefix(name)
+    .replace(/^[\s|｜:：.．、\-–—]+/, '')
+    .replace(/[\s|｜:：.．、\-–—]+$/, '')
+    .replace(/\s+/g, ' ')
+    .trim()
+    .toLowerCase();
+  return core;
+}
+
+/**
+ * 把模型给的分组名对应到现有分组：先精确匹配，再忽略编号前缀 / 大小写 / 空白做核心词匹配。
+ * 命中返回现有分组的完整名称（含编号前缀），否则返回 ''。
+ */
+export function resolveExistingGroupName(name, existingNames) {
+  const raw = String(name == null ? '' : name).trim();
+  if (!raw) return '';
+  const list = [...new Set((existingNames || []).map((n) => String(n == null ? '' : n).trim()).filter(Boolean))];
+  if (!list.length) return '';
+  if (list.includes(raw)) return raw;
+  const key = normalizeGroupKey(raw);
+  if (!key) return '';
+  const hits = list.filter((n) => normalizeGroupKey(n) === key);
+  if (!hits.length) return '';
+  if (hits.length === 1) return hits[0];
+  // 多个现有分组核心词相同时，优先无前缀的那个，其次取名字更短的，保证确定性
+  return hits.sort((a, b) => Number(!!parseSeriesPrefix(a)) - Number(!!parseSeriesPrefix(b)) || a.length - b.length || a.localeCompare(b))[0];
+}
+
+/**
+ * 归纳一组现有分组名里的编号前缀约定（达到 60% 才视为约定）。
+ * restartNumber=true 时 next 从 1 开始（整套重置分组用），否则从现有最大编号 +1 开始。
+ */
+function detectSeriesStyle(names) {
+  const list = (names || []).map((n) => String(n == null ? '' : n).trim()).filter(Boolean);
+  if (!list.length) return null;
+  const hits = [];
+  for (const n of list) {
+    const sp = parseSeriesPrefix(n);
+    if (sp) hits.push(sp);
+  }
+  if (!hits.length || hits.length / list.length < 0.6) return null;
+  const byShape = new Map();
+  for (const h of hits) {
+    const key = h.kind === 'bracket' ? `b:${h.open}${h.close}` : `p:${h.sep}`;
+    if (!byShape.has(key)) byShape.set(key, []);
+    byShape.get(key).push(h);
+  }
+  const [, used] = [...byShape.entries()].sort((a, b) => b[1].length - a[1].length)[0];
+  const sample = used[0];
+  const paddedList = used.filter((h) => h.padded);
+  const padded = paddedList.length >= used.length / 2;
+  const width = padded ? Math.max(...paddedList.map((h) => h.width)) : 0;
+  const max = Math.max(...used.map((h) => h.num));
+  return {
+    count: hits.length,
+    total: list.length,
+    kind: sample.kind,
+    sep: sample.kind === 'plain' ? sample.sep : '',
+    open: sample.kind === 'bracket' ? sample.open : '',
+    close: sample.kind === 'bracket' ? sample.close : '',
+    space: sample.kind === 'bracket' ? sample.space : '',
+    padded,
+    width,
+    max,
+    next: max + 1,
+  };
+}
+
+function seriesShapeText(series) {
+  const num = series.padded ? 'NN' : 'N';
+  return series.kind === 'bracket'
+    ? `${series.open}${num}${series.close}${series.space || ' '}主题`
+    : `${num}${series.sep}主题`;
+}
+
+/**
+ * 分组名分配器：把模型 / 规则给出的原始组名规范化到当前现有分组体系：
+ *  - 与现有分组核心词相同（忽略编号前缀、大小写、空白）→ 归入该现有分组（isNewGroup=false）
+ *  - 否则视为新分组：按现有命名规律的编号格式补前缀、按大小写习惯修整，同批同类新组共用一个名字。
+ * opts.restartNumber=true 用于整套重置分组：新组从 01 起连续编号。
+ */
+export function createGroupNameAllocator(existingNames = [], { restartNumber = false } = {}) {
+  const real = [...new Set((existingNames || []).map((n) => String(n == null ? '' : n).trim()).filter(Boolean))];
+  const style = analyzeNamingStyle(real);
+  const allocated = new Map();
+  let serial = style.series ? (restartNumber ? 1 : style.series.next) : 1;
+
+  function formatNew(core) {
+    let body = core;
+    if (style.language === 'en' || (style.language === 'mixed' && style.pureEn >= style.pureZh)) {
+      if (style.casing === 'title' && (caseOfName(body) === 'lower' || (caseOfName(body) === 'upper' && latinWords(body).length >= 2))) {
+        body = titleEn(body);
+      } else if (style.casing === 'lower') {
+        body = body.toLowerCase();
+      }
+    }
+    if (!style.series) return body;
+    const num = serial;
+    serial += 1;
+    return `${formatSeriesPrefix(style.series, num)}${body}`;
+  }
+
+  return {
+    style,
+    existingNames: real,
+    /** 返回 { group, isNewGroup }；空名原样返回 */
+    normalize(raw) {
+      const rawStr = String(raw == null ? '' : raw).trim();
+      if (!rawStr) return { group: '', isNewGroup: false };
+      const canon = resolveExistingGroupName(rawStr, real);
+      if (canon) return { group: canon, isNewGroup: false };
+      const core = cleanGroupCore(stripSeriesPrefix(rawStr));
+      if (!core) return { group: '', isNewGroup: false };
+      const canonCore = resolveExistingGroupName(core, real);
+      if (canonCore) return { group: canonCore, isNewGroup: false };
+      const key = normalizeGroupKey(core);
+      if (allocated.has(key)) return { group: allocated.get(key), isNewGroup: true };
+      const formatted = formatNew(core);
+      allocated.set(key, formatted);
+      return { group: formatted, isNewGroup: true };
+    },
+  };
+}
+
 export const GENERIC_TAGS = new Set([
   'free to play',
   'early access',
@@ -147,6 +332,7 @@ export function analyzeNamingStyle(names) {
   const wordMin = wordCounts.length ? wordCounts[0] : 0;
   const wordMax = wordCounts.length ? wordCounts[wordCounts.length - 1] : 0;
   const wordMedian = wordCounts.length ? wordCounts[Math.floor((wordCounts.length - 1) / 2)] : 0;
+  const series = detectSeriesStyle(list);
 
   return {
     names: list,
@@ -164,6 +350,7 @@ export function analyzeNamingStyle(names) {
     tildePrefix,
     digitPrefix,
     seriesUpper,
+    series,
   };
 }
 
@@ -240,6 +427,18 @@ export function describeNamingConvention(names) {
     }
   }
 
+  // 2.5) 编号前缀（如「05 | Action Adventure」）：编号是顺序标记，不是主题的一部分
+  if (st.series) {
+    const s = st.series;
+    const serEx = pickExamples(list, (n) => !!parseSeriesPrefix(n), 3);
+    const shape = seriesShapeText(s);
+    lines.push(
+      `- 编号前缀：现有分组名统一在主题词前加编号（如 ${serEx.join('、') || shape}），编号只是列表顺序标记，不是主题的一部分：` +
+        `引用现有分组时 group 必须原样写带编号的完整组名（如 ${serEx[serEx.length - 1] || shape}），不得省略或改写编号；去掉编号后主题相同的就是同一个现有分组，不要当作新分组；` +
+        `确实需要新建分组时，group 只写符合上述语言、大小写和连接符规律的主题词，不要自己编造编号或把编号当作主题的一部分，编号由程序按现有格式（如 ${shape}）自动补上。`,
+    );
+  }
+
   // 3) 连接符
   if (st.language === 'en' || st.language === 'mixed') {
     const parts = [];
@@ -282,8 +481,11 @@ export function namingIssue(name, styleOrNames) {
   const st = Array.isArray(styleOrNames) || styleOrNames == null ? analyzeNamingStyle(styleOrNames || []) : styleOrNames;
   const n = String(name == null ? '' : name).trim();
   if (!n || !st || !st.total) return null;
-  const cjk = CJK_RE.test(n);
-  const latin = LATIN_RE.test(n);
+  // 编号前缀由程序统一处理，这里只看主题词本身
+  const core = stripSeriesPrefix(n);
+  if (!core) return `新分组名「${n}」只有编号，缺少主题词`;
+  const cjk = CJK_RE.test(core);
+  const latin = LATIN_RE.test(core);
 
   if (st.language === 'en') {
     if (cjk) return `现有分组名均为英文，新分组名「${n}」不应使用中文`;
@@ -292,15 +494,15 @@ export function namingIssue(name, styleOrNames) {
     if (latin && !cjk) return `现有分组名均为中文，新分组名「${n}」不应使用英文`;
   }
 
-  const bare = n.replace(/[\s_-]*\d+$/, '').trim();
-  if (PLACEHOLDER_RE.test(n) || PLACEHOLDER_RE.test(bare)) {
+  const bare = core.replace(/[\s_-]*\d+$/, '').trim();
+  if (PLACEHOLDER_RE.test(core) || PLACEHOLDER_RE.test(bare)) {
     return `新分组名「${n}」是占位名，不能概括玩法或题材`;
   }
 
   if (st.language === 'en' && latin && !cjk && st.casing === 'title') {
-    const c = caseOfName(n);
+    const c = caseOfName(core);
     if (c === 'lower') return `现有分组名采用首字母大写（Title Case），新分组名「${n}」请改成首字母大写`;
-    if (c === 'upper' && latinWords(n).length >= 2) return `现有分组名以首字母大写为主，全大写只留给系列名，新分组名「${n}」请改成首字母大写`;
+    if (c === 'upper' && latinWords(core).length >= 2) return `现有分组名以首字母大写为主，全大写只留给系列名，新分组名「${n}」请改成首字母大写`;
   }
 
   return null;
@@ -314,8 +516,8 @@ export function namingIssue(name, styleOrNames) {
 export function pickNewGroupName({ genres = [], tags = [], existingNames = [], style } = {}) {
   const names = (existingNames || []).map((n) => String(n == null ? '' : n).trim()).filter(Boolean);
   const st = style || analyzeNamingStyle(names);
-  const taken = new Set(names.map((n) => n.toLowerCase()));
-  const isTaken = (n) => !n || taken.has(n.toLowerCase());
+  const taken = new Set(names.map((n) => normalizeGroupKey(n)));
+  const isTaken = (n) => !n || taken.has(normalizeGroupKey(n));
   const genreList = (genres || []).map((g) => String(g || '').trim()).filter(Boolean);
   const distinctTags = (tags || [])
     .map((t) => String(t || '').trim())
@@ -323,12 +525,22 @@ export function pickNewGroupName({ genres = [], tags = [], existingNames = [], s
 
   const useZh = st.language === 'zh' || (st.language === 'mixed' && st.pureZh > st.pureEn);
 
+  // 有编号约定（如「05 | Action Adventure」）时给新组名补上下一个编号
+  const withSeries = (name) => {
+    const s = st.series;
+    if (!s || !name) return name;
+    const core = stripSeriesPrefix(name);
+    const prefix = formatSeriesPrefix(s, s.next);
+    const cand = `${prefix}${core}`;
+    return isTaken(cand) ? name : cand;
+  };
+
   if (useZh || st.language === 'unknown') {
     let base = '';
     if (genreList.length) base = `${genreList[0]}类`;
     else if (distinctTags.length) base = `${distinctTags[0]}类`;
     if (!base) return '';
-    return isTaken(base) ? `${base}（新）` : base;
+    return withSeries(isTaken(base) ? `${base}（新）` : base);
   }
 
   // 英文（或混合但英文为主）风格
@@ -342,19 +554,19 @@ export function pickNewGroupName({ genres = [], tags = [], existingNames = [], s
   if (!uniq.length) return '';
 
   const first = uniq.find((s) => !isTaken(s));
-  if (first) return first;
+  if (first) return withSeries(first);
 
   const glue =
     st.connectors['&'] > 0 ? ' & ' : st.connectors['/'] > 0 ? ' / ' : st.connectors['+'] > 0 ? ' + ' : ' ';
   for (let i = 0; i < uniq.length; i++) {
     for (let j = i + 1; j < uniq.length; j++) {
       const combo = `${uniq[i]}${glue}${uniq[j]}`;
-      if (!isTaken(combo)) return combo;
+      if (!isTaken(combo)) return withSeries(combo);
     }
   }
   for (let k = 2; k < 10; k++) {
     const cand = `${uniq[0]} ${k}`;
-    if (!isTaken(cand)) return cand;
+    if (!isTaken(cand)) return withSeries(cand);
   }
-  return uniq[0];
+  return withSeries(uniq[0]);
 }

@@ -24,8 +24,27 @@ const ui = {
   openExpect: new Set(),
   openRemoved: new Set(),
   expectDrafts: new Map(),
+  rulesDirty: false,
   toastTimer: null,
 };
+
+const APPLY_KINDS = { suggestions: '采用建议', regroup: '按规则重置', restore: '恢复备份', undo: '撤销采用' };
+const EXAMPLE_RULES =
+  '按核心玩法/题材把全部游戏分成 8–12 组，每款游戏只进一个组：\n' +
+  '- 有明确玩法的（Roguelite、Metroidvania、双人合作、卡牌构筑等）单列成组；\n' +
+  '- 同一系列满 3 款单独成组，不足 3 款并到最接近的玩法组；\n' +
+  '- 不设「其他」「杂项」组，每款游戏都必须落到最贴近的组；\n' +
+  '- 组名沿用现有分组的命名风格。';
+
+async function refreshState() {
+  try {
+    const r = await api('/api/state');
+    if (r && r.ok) {
+      S = r;
+      renderAll();
+    }
+  } catch {}
+}
 
 async function api(path, body) {
   const opt = body === undefined ? {} : { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) };
@@ -34,7 +53,12 @@ async function api(path, body) {
   try {
     data = await res.json();
   } catch {}
-  if (!res.ok) throw new Error((data && data.error) || `请求失败（${res.status}）`);
+  if (!res.ok) {
+    const err = new Error((data && data.error) || `请求失败（${res.status}）`);
+    if (data && data.code) err.code = data.code;
+    err.status = res.status;
+    throw err;
+  }
   return data;
 }
 
@@ -144,7 +168,7 @@ async function doScan(force = false) {
   }
 }
 
-/** 轮询后台任务（扫描 / 分组总览），结束时返回 true；失败或中断返回 false */
+/** 轮询后台任务（扫描 / 分组总览 / 自动分组），结束时返回 true；失败或中断返回 false */
 async function pollJob(id, kind = 'scan') {
   while (ui.polling) {
     await sleep(650);
@@ -166,6 +190,7 @@ async function pollJob(id, kind = 'scan') {
       } else {
         toast(job.error, true);
         if (kind === 'scan' && ['NEED_STEAM_ID', 'NEED_STEAM_KEY', 'NEED_LLM'].includes(job.code)) showTab('settings');
+        if (kind === 'regroup' && ['NEED_STEAM_ID', 'NEED_LLM'].includes(job.code)) showTab('settings');
       }
       return false;
     }
@@ -246,6 +271,10 @@ function renderAll() {
   renderHistory();
   renderIgnored();
   renderDatalist();
+  renderRegroupRules();
+  renderRegroupPlan();
+  renderBackups();
+  renderApplies();
   fillSettings(false);
   const srcName =
     S.collectionsSource === 'cloudstorage'
@@ -326,7 +355,7 @@ function cardHtml(item, mode) {
     suggBlock = `<div class="sugg">
       <div class="sugg-row">
         <label class="sugg-label" for="grp-${appid}">建议分组</label>
-        <input class="group-input" id="grp-${appid}" value="${esc(group)}" readonly tabindex="-1" title="建议分组（仅供参考，需回 Steam 里手动分组）">
+        <input class="group-input" id="grp-${appid}" value="${esc(group)}" readonly tabindex="-1" title="建议分组（点下方「采用」可直接写入 Steam，也可回 Steam 手动调整）">
         ${verdict}${conf}
       </div>
       <p class="reason">${esc(s.reason || '（没有给出理由）')}</p>
@@ -352,7 +381,16 @@ function cardHtml(item, mode) {
     mode === 'grouped'
       ? `<button class="btn btn-sm" data-act="ack" data-appid="${appid}" type="button" title="标为已看过，之后不再出现在首次审视里">已看过</button>`
       : '';
-  const ignoreBtn = `<button class="btn btn-sm btn-ghost" data-act="ignore" data-appid="${appid}" type="button" title="不再为这款游戏生成建议；可在 设置 → 数据 里取消忽略">忽略</button>`;
+  const ignoreBtn = `<button class="btn btn-sm btn-ghost" data-act="ignore" data-appid="${appid}" type="button" title="不再为这款游戏生成建议；可在 设置 → 已忽略的游戏 里取消忽略">忽略</button>`;
+  let applyBtn = '';
+  if (s && s.group && mode === 'new') {
+    applyBtn = `<button class="btn btn-sm btn-primary" data-act="apply" data-appid="${appid}" data-mode="new" type="button" title="把《${esc(item.name)}》加入「${esc(s.group)}」并写入 Steam（${s.isNewGroup ? '自动新建分组，' : ''}写入前自动备份；请先退出 Steam）">采用并写入</button>`;
+  } else if (s && s.group && mode === 'grouped') {
+    const keep = (item.currentGroups || []).includes(s.group);
+    applyBtn = keep
+      ? `<button class="btn btn-sm" data-act="apply" data-appid="${appid}" data-mode="grouped" type="button" title="保留在当前分组「${esc(s.group)}」：只归档这条建议，不改 Steam">采用（保留）</button>`
+      : `<button class="btn btn-sm btn-primary" data-act="apply" data-appid="${appid}" data-mode="grouped" type="button" title="把《${esc(item.name)}》从原分组移到「${esc(s.group)}」并写入 Steam（${s.isNewGroup ? '自动新建分组，' : ''}写入前自动备份；请先退出 Steam）">采用并移动</button>`;
+  }
   return `<article class="card" data-appid="${appid}" data-mode="${mode}">
     <div class="card-media"><img loading="lazy" src="${esc(item.headerUrl)}" alt="" onerror="this.classList.add('broken')"></div>
     <div class="card-body">
@@ -363,6 +401,7 @@ function cardHtml(item, mode) {
       <div class="card-meta"><span>时长 ${fmtPlaytime(item.playtime)}</span>${familyChip}${cur}${hintChip}</div>
       ${suggBlock}
       <div class="card-actions">
+        ${applyBtn}
         <button class="btn btn-sm" data-act="regen" data-appid="${appid}" data-mode="${mode}" type="button">${actionLabel}</button>
         ${ackBtn}
         ${ignoreBtn}
@@ -699,7 +738,7 @@ async function ignoreItem(appid, name) {
       S = r.state;
       renderAll();
     }
-    toast(`已忽略《${name || appid}》，之后不再为它生成建议（可在 设置 → 数据 里取消忽略）`);
+    toast(`已忽略《${name || appid}》，之后不再为它生成建议（可在 设置 → 已忽略的游戏 里取消忽略）`);
   } catch (e) {
     toast(e.message, true);
   }
@@ -740,10 +779,496 @@ function renderIgnored() {
     .join('');
 }
 
+/* ---------------- 采用建议并写入 Steam ---------------- */
+async function applyItems(body, btn) {
+  if (ui.polling) {
+    toast('有任务正在进行，请等它完成后再采用建议');
+    return;
+  }
+  const oldLabel = btn ? btn.textContent : '';
+  if (btn) {
+    btn.disabled = true;
+    btn.textContent = '写入中…';
+  }
+  try {
+    const r = await api('/api/apply/suggestions', body);
+    if (r.state) {
+      S = r.state;
+      renderAll();
+    }
+    toast(r.message || '已采用并写入 Steam');
+  } catch (e) {
+    toast(e.message, true);
+    if (e.code === 'STALE_PLAN' || e.code === 'NOT_PENDING' || e.code === 'NO_SUGGESTION') await refreshState();
+    if (btn && btn.isConnected) {
+      btn.disabled = false;
+      btn.textContent = oldLabel;
+    }
+  }
+}
+
+async function applyAll(scope, btn) {
+  if (!S) return;
+  if (ui.polling) {
+    toast('有任务正在进行，请等它完成后再采用建议');
+    return;
+  }
+  const items = scope === 'new' ? S.pendingNew : S.pendingGrouped;
+  const label = scope === 'new' ? '新游戏' : '首次审视';
+  if (!items.length) {
+    toast(`「${label}」里没有待处理的游戏`);
+    return;
+  }
+  const ready = items.filter((it) => it.suggestion && it.suggestion.group);
+  if (!ready.length) {
+    toast(`「${label}」里还没有可采用的建议，请先点右上角「扫描并生成建议」`);
+    return;
+  }
+  const known = new Set(S.allGroupNames || []);
+  const newNames = [...new Set(ready.map((it) => it.suggestion.group).filter((g) => !known.has(g)))];
+  const newLine = newNames.length ? `会自动新建分组：${newNames.join('、')}\n` : '';
+  let ok;
+  if (scope === 'new') {
+    ok = confirm(
+      `确认把「新游戏」里 ${ready.length} 条已有建议写入 Steam？\n\n` +
+        `${newLine}` +
+        `写入前会自动备份原分组；请先完全退出 Steam。\n还没有生成建议的游戏会留在列表里。`,
+    );
+  } else {
+    const moves = ready.filter((it) => !(it.currentGroups || []).includes(it.suggestion.group)).length;
+    const keeps = ready.length - moves;
+    ok = confirm(
+      `确认采用「首次审视」里 ${ready.length} 条已有建议？\n\n` +
+        `• ${moves} 款会换组并写入 Steam${newNames.length ? `（新建分组：${newNames.join('、')}）` : ''}\n` +
+        `• ${keeps} 款保留当前分组：只归档，不改 Steam\n` +
+        `写入前会自动备份原分组；请先完全退出 Steam。`,
+    );
+  }
+  if (!ok) return;
+  await applyItems({ scope }, btn);
+}
+
+/* ---------------- 自动分组（按规则重置并重新分组） ---------------- */
+function renderRegroupRules(force = false) {
+  const ta = $('#regroupRules');
+  if (!ta) return;
+  const saved = (S.config.regroup && S.config.regroup.rules) || '';
+  if (ui.rulesDirty && !force) {
+    updateRulesStatus();
+    return;
+  }
+  if (ta.value !== saved) ta.value = saved;
+  ui.rulesDirty = false;
+  updateRulesStatus();
+}
+
+function updateRulesStatus(note = '') {
+  const el = $('#rulesStatus');
+  if (!el) return;
+  const ta = $('#regroupRules');
+  const len = ta ? ta.value.trim().length : 0;
+  const max = 6000;
+  el.classList.remove('err');
+  if (note) {
+    el.textContent = note;
+    if (len > max) el.classList.add('err');
+    return;
+  }
+  if (len > max) {
+    el.textContent = `规则过长（${len}/${max} 字），请精简`;
+    el.classList.add('err');
+  } else if (ui.rulesDirty) {
+    el.textContent = `有未保存的修改 · ${len}/${max} 字（生成方案时会自动保存）`;
+  } else if (len) {
+    el.textContent = `已保存 · ${len}/${max} 字`;
+  } else {
+    el.textContent = '';
+  }
+}
+
+async function saveRules(btn) {
+  const ta = $('#regroupRules');
+  const rules = ta ? ta.value : '';
+  const oldLabel = btn ? btn.textContent : '';
+  if (btn) {
+    btn.disabled = true;
+    btn.textContent = '保存中…';
+  }
+  try {
+    const r = await api('/api/regroup/rules', { rules });
+    if (r.state) {
+      S = r.state;
+      ui.rulesDirty = false;
+      renderAll();
+    }
+    updateRulesStatus('规则已保存');
+    toast('分组规则已保存');
+  } catch (e) {
+    toast(e.message, true);
+    updateRulesStatus(e.message);
+  } finally {
+    if (btn && btn.isConnected) {
+      btn.disabled = false;
+      btn.textContent = oldLabel;
+    }
+  }
+}
+
+async function generateRegroupPlan() {
+  const ta = $('#regroupRules');
+  if (!ta) return;
+  const rules = ta.value.trim();
+  if (!rules) {
+    toast('请先写下你的分组规则，再生成方案', true);
+    ta.focus();
+    return;
+  }
+  if (ui.polling) {
+    toast('有任务正在进行，请等它完成');
+    return;
+  }
+  const btn = $('#btnRegroupPlan');
+  const oldLabel = btn ? btn.textContent : '';
+  if (btn) {
+    btn.disabled = true;
+    btn.textContent = '生成中…';
+  }
+  try {
+    const r = await api('/api/regroup/plan', { rules });
+    ui.polling = true;
+    setScanUI(true, '准备中…', 1);
+    const ok = await pollJob(r.jobId, 'regroup');
+    if (ok) {
+      ui.rulesDirty = false;
+      updateRulesStatus();
+    }
+  } catch (e) {
+    setScanUI(false);
+    toast(e.message, true);
+    if (e.code === 'NEED_STEAM_ID' || e.code === 'NEED_LLM') showTab('settings');
+  } finally {
+    if (btn && btn.isConnected) {
+      btn.disabled = false;
+      btn.textContent = oldLabel;
+    }
+  }
+}
+
+function planMemberHtml(m) {
+  return `<li class="plan-member">
+    <span class="pm-name">${esc(m.name)}</span>
+    <span class="appid">#${m.appid}</span>
+    <span class="pm-time">${fmtPlaytime(m.playtime)}</span>
+    ${m.family ? '<span class="chip chip-family">家庭库</span>' : ''}
+    ${m.reason ? `<span class="pm-reason">${esc(m.reason)}</span>` : ''}
+  </li>`;
+}
+
+function planGroupHtml(g, idx) {
+  const members = Array.isArray(g.members) ? g.members : [];
+  return `<details class="plan-group" data-plan-group="${idx}">
+    <summary>
+      <span class="pg-name">${esc(g.name)}</span>
+      <span class="chip"><b>${members.length || g.count || 0}</b> 款</span>
+    </summary>
+    <div class="plan-group-body">
+      ${g.description ? `<p class="pg-desc">${esc(g.description)}</p>` : ''}
+      <ul class="plan-members">${members.map(planMemberHtml).join('')}</ul>
+    </div>
+  </details>`;
+}
+
+function renderRegroupPlan() {
+  const area = $('#regroupPlanArea');
+  if (!area || !S) return;
+  const plan = S.regroupPlan;
+  if (!plan || !Array.isArray(plan.groups) || !plan.groups.length) {
+    const engineNote =
+      S.config.engine !== 'llm'
+        ? `<div class="banner banner-warn plan-engine-warn">当前建议引擎是「标签规则」；按规则重新分组需要大模型。<button class="btn btn-sm" data-plan="to-settings" type="button">去设置切换</button></div>`
+        : '';
+    const scanNote =
+      !S.lastScanAt || !S.stats.owned
+        ? '<p class="field-hint">还没有可用的库存游戏：请先在「设置」填好 Steam 连接并扫描一次。</p>'
+        : '';
+    area.innerHTML =
+      engineNote +
+      `<div class="empty plan-empty"><b>还没有分组方案</b>在左侧写下你的分组规则后点「生成分组方案」，方案会先显示在这里，确认后再写入 Steam。${scanNote ? '<br>' + scanNote : ''}</div>`;
+    return;
+  }
+
+  const st = plan.stats || {};
+  const created = st.createdGroups || [];
+  const reused = st.reusedGroups || [];
+  const deleted = st.deletedGroups || [];
+  const extra = st.extraGroups || [];
+  const warnings = plan.warnings || [];
+  const statsHtml = [
+    `<span class="chip">共 <b>${st.totalGames ?? 0}</b> 款 · <b>${st.groupCount ?? plan.groups.length}</b> 组</span>`,
+    reused.length
+      ? `<span class="chip chip-keep" title="${esc(reused.join('、'))}">沿用旧组名 ${reused.length} 个</span>`
+      : '',
+    created.length
+      ? `<span class="chip chip-new" title="${esc(created.join('、'))}">新建组名 ${created.length} 个</span>`
+      : '',
+    extra.length
+      ? `<span class="chip chip-hint" title="${esc(extra.join('、'))}">补充分组 ${extra.length} 个</span>`
+      : '',
+    deleted.length
+      ? `<span class="chip chip-warn" title="${esc(deleted.join('、'))}">写入后删除旧分组 ${deleted.length} 个</span>`
+      : '',
+    st.metaMissing
+      ? `<span class="chip chip-warn" title="缺少商店资料，主要按游戏名称判断">缺资料 ${st.metaMissing} 款</span>`
+      : '',
+  ]
+    .filter(Boolean)
+    .join('');
+
+  const deletedHtml = deleted.length
+    ? `<p class="plan-old">写入后会删除的旧分组：${deleted.map((n) => `<span class="chip">${esc(n)}</span>`).join('')}</p>`
+    : '';
+  const warningsHtml = warnings.length
+    ? `<ul class="plan-warnings">${warnings.map((w) => `<li>${esc(w)}</li>`).join('')}</ul>`
+    : '';
+
+  area.innerHTML = `<div class="plan">
+    <p class="plan-meta">按规则生成 · ${fmtTime(plan.createdAt)}${plan.model ? ` · 模型 ${esc(plan.model)}` : ''}</p>
+    <div class="plan-stats">${statsHtml}</div>
+    ${deletedHtml}
+    ${warningsHtml}
+    <details class="help plan-rules">
+      <summary>本次使用的分组规则</summary>
+      <p class="plan-rules-text">${esc(plan.rules || '')}</p>
+    </details>
+    <div class="plan-tools">
+      <button class="btn btn-sm" data-plan="expand" type="button">展开全部</button>
+      <button class="btn btn-sm" data-plan="collapse" type="button">收起全部</button>
+      <span class="field-hint">点组名可展开成员与归类理由</span>
+    </div>
+    <div class="plan-groups">${plan.groups.map(planGroupHtml).join('')}</div>
+    <div class="plan-actions">
+      <button class="btn btn-primary" data-plan="apply" type="button">确认写入 Steam（重置并重新分组）</button>
+      <button class="btn" data-plan="regen" type="button">重新生成方案</button>
+      <button class="btn btn-danger" data-plan="discard" type="button">放弃方案</button>
+      <span class="field-hint">写入前请先完全退出 Steam；会先自动备份当前分组，可在下方恢复。</span>
+    </div>
+  </div>`;
+}
+
+async function applyPlan(btn) {
+  if (!S || !S.regroupPlan) return;
+  if (ui.polling) {
+    toast('有任务正在进行，请等它完成后再写入');
+    return;
+  }
+  const p = S.regroupPlan;
+  const st = p.stats || {};
+  const created = st.createdGroups || [];
+  const deleted = st.deletedGroups || [];
+  const preserve = (S.config.ignoreCollections || []).join('、') || '收藏夹、已隐藏';
+  const ok = confirm(
+    `确认按这个方案重置并写入 Steam？\n\n` +
+      `• 写入 ${st.groupCount ?? p.groups.length} 个分组，共 ${st.totalGames ?? '全部'} 款游戏\n` +
+      (created.length ? `• 新建 ${created.length} 个分组：${created.join('、')}\n` : '') +
+      (deleted.length ? `• 删除 ${deleted.length} 个旧分组：${deleted.join('、')}\n` : '') +
+      `• 忽略名单里的分组（${preserve}）保持不变\n` +
+      `• 请先完全退出 Steam；写入前会自动备份当前分组，可在「记录与备份」页恢复`,
+  );
+  if (!ok) return;
+  const oldLabel = btn ? btn.textContent : '';
+  if (btn) {
+    btn.disabled = true;
+    btn.textContent = '写入中…';
+  }
+  try {
+    const r = await api('/api/regroup/apply', { planId: p.id });
+    if (r.state) {
+      S = r.state;
+      renderAll();
+    }
+    toast(r.message || '已按方案写入 Steam');
+  } catch (e) {
+    toast(e.message, true);
+    if (btn && btn.isConnected) {
+      btn.disabled = false;
+      btn.textContent = oldLabel;
+    }
+    if (['STALE_PLAN', 'NO_PLAN', 'NEED_STEAM_ID'].includes(e.code)) await refreshState();
+  }
+}
+
+async function discardPlan(btn) {
+  if (!confirm('放弃当前分组方案？\n\n不会改动 Steam，只会删除这份预览方案。')) return;
+  const oldLabel = btn ? btn.textContent : '';
+  if (btn) {
+    btn.disabled = true;
+    btn.textContent = '处理中…';
+  }
+  try {
+    const r = await api('/api/regroup/discard', {});
+    if (r.state) {
+      S = r.state;
+      renderAll();
+    }
+    toast(r.message || '已放弃当前方案');
+  } catch (e) {
+    toast(e.message, true);
+    if (btn && btn.isConnected) {
+      btn.disabled = false;
+      btn.textContent = oldLabel;
+    }
+  }
+}
+
+/* ---------------- 写入备份与恢复 / 写入记录 ---------------- */
+function renderBackups() {
+  const el = $('#backupList');
+  if (!el) return;
+  const list = S.backups || [];
+  if (!list.length) {
+    el.innerHTML = '<p class="field-hint backup-empty">还没有备份。第一次写入 Steam 前，会自动把原分组文件备份到 data/backups/。</p>';
+    return;
+  }
+  el.innerHTML =
+    `<div class="backup-list">` +
+    list
+      .map((b, i) => {
+        const undoId = b.undoApplyId || '';
+        const undoBtn = undoId
+          ? `<button class="btn btn-sm btn-primary" data-undo-apply="${esc(undoId)}" type="button" title="只撤销这一次「采用建议」：把那次写入的游戏移回写入前的分组，之后的其他改动保持不动；对应建议回到待办">只撤销这次</button>`
+          : '';
+        return `<div class="backup-row">
+        <span class="bk-time">${fmtTime(b.createdAt) || esc(b.id)}</span>
+        ${i === 0 ? '<span class="chip chip-new">最近</span>' : ''}
+        <span class="bk-reason">${esc(b.reason || '写入前自动备份')}</span>
+        <span class="bk-id" title="备份目录 data/backups/${esc(b.id)}">${esc(b.id)}</span>
+        <span class="backup-actions">
+          ${undoBtn}
+          <button class="btn btn-sm" data-backup="${esc(b.id)}" type="button" title="把 Steam 分组整体回退到这份备份（此后的所有改动会一起回退；回退前会再自动备份当前状态）">整体回退</button>
+        </span>
+      </div>`;
+      })
+      .join('') +
+    `</div>`;
+}
+
+async function undoApply(applyId, btn) {
+  if (ui.polling) {
+    toast('有任务正在进行，请等它完成后再撤销');
+    return;
+  }
+  const a = (S.applies || []).find((x) => x.id === applyId);
+  const when = a ? fmtTime(a.at) : '';
+  const ok = confirm(
+    `只撤销这一次采用？\n\n` +
+      `撤销${when ? ` ${when} ` : '这次'}的采用写入${a && a.summary ? `（${a.summary}）` : ''}：\n` +
+      `• 只把这次写入的游戏移回写入前的分组；之后的其他采用 / 撤销保持不动\n` +
+      `• 这次对应的建议会回到待办，可重新决定\n` +
+      `• 如果同一款游戏之后又被改过组，那一款会跳过\n` +
+      `• 请先完全退出 Steam；撤销前会自动备份当前分组`,
+  );
+  if (!ok) return;
+  const oldLabel = btn ? btn.textContent : '';
+  if (btn) {
+    btn.disabled = true;
+    btn.textContent = '撤销中…';
+  }
+  try {
+    const r = await api('/api/applies/undo', { applyId });
+    if (r.state) {
+      S = r.state;
+      renderAll();
+    }
+    toast(r.message || '已撤销这次采用');
+  } catch (e) {
+    toast(e.message, true);
+    if (['STEAM_RUNNING', 'NOT_FOUND', 'ALREADY_UNDONE', 'NOT_UNDOABLE'].includes(e.code)) await refreshState();
+    else if (btn && btn.isConnected) {
+      btn.disabled = false;
+      btn.textContent = oldLabel;
+    }
+  }
+}
+
+async function restoreBackup(backupId, btn) {
+  if (ui.polling) {
+    toast('有任务正在进行，请等它完成后再回退备份');
+    return;
+  }
+  const b = (S.backups || []).find((x) => x.id === backupId);
+  const when = b ? fmtTime(b.createdAt) : backupId;
+  const ok = confirm(
+    `整体回退到这份备份？\n\n` +
+      `将把 Steam 里的自定义分组整体恢复为 ${when} 的版本${b && b.reason ? `（${b.reason}）` : ''}。\n` +
+      `• 会把这份备份之后的所有改动（包括之后的其他采用、撤销、重置）一起回退\n` +
+      `• 若只想撤回某一次「采用建议」，请点那条备份的「只撤销这次」\n` +
+      `• 当前分组会先自动备份，之后还可以再回退回来\n` +
+      `• 请先完全退出 Steam\n` +
+      `• 只恢复 Steam 分组；本地扫描建议会按回退后的分组重置`,
+  );
+  if (!ok) return;
+  const oldLabel = btn ? btn.textContent : '';
+  if (btn) {
+    btn.disabled = true;
+    btn.textContent = '回退中…';
+  }
+  try {
+    const r = await api('/api/backups/restore', { backupId });
+    if (r.state) {
+      S = r.state;
+      renderAll();
+    }
+    toast(r.message || '已从备份恢复');
+  } catch (e) {
+    toast(e.message, true);
+    if (btn && btn.isConnected) {
+      btn.disabled = false;
+      btn.textContent = oldLabel;
+    }
+    if (['STALE_PLAN', 'BAD_BACKUP', 'NEED_STEAM_ID'].includes(e.code)) await refreshState();
+  }
+}
+
+function renderApplies() {
+  const el = $('#applyHistory');
+  if (!el) return;
+  const list = S.applies || [];
+  if (!list.length) {
+    el.innerHTML = '<h4 class="apply-title">最近写入记录</h4><p class="field-hint">还没有写入记录。采用建议或按规则写入后，会在这里留下记录。</p>';
+    return;
+  }
+  el.innerHTML =
+    `<h4 class="apply-title">最近写入记录</h4><ul class="apply-list">` +
+    list
+      .map((a) => {
+        const stateChip = a.undone
+          ? `<span class="chip" title="已于 ${esc(fmtTime(a.undone.at) || a.undone.at || '')} 撤销">已撤销</span>`
+          : '';
+        const undoBtn = a.canUndo
+          ? `<button class="btn btn-sm" data-undo-apply="${esc(a.id)}" type="button" title="只撤销这一次采用：把那次写入的游戏移回写入前的分组，之后的改动保持不动">撤销这次</button>`
+          : '';
+        return `<li class="apply-row">
+        <span class="apply-kind">${esc(APPLY_KINDS[a.kind] || a.kind || '写入')}</span>
+        <span class="apply-time">${fmtTime(a.at)}</span>
+        <span class="apply-sum">${esc(a.summary || '')}</span>
+        ${stateChip}
+        ${a.backupId ? `<span class="bk-id" title="写入前的备份">备份 ${esc(a.backupId)}</span>` : ''}
+        ${undoBtn}
+      </li>`;
+      })
+      .join('') +
+    `</ul>`;
+}
+
 /* ---------------- 设置 ---------------- */
 function currentEngine() {
   const el = $('input[name="engine"]:checked');
   return el ? el.value : 'llm';
+}
+
+function updateSettingsDirtyNote() {
+  const el = $('#saveState');
+  if (el) el.textContent = ui.settingsDirty ? '有未保存的修改' : '';
 }
 
 function toggleEngineAreas() {
@@ -767,6 +1292,8 @@ function fillSettings(force = false) {
   $('#steamId64').value = c.steamId64 || '';
   $('#steamApiKey').value = c.steamApiKey || '';
   $('#leveldbUser').value = c.leveldbUser || '';
+  $('#networkProxy').value = (c.network && c.network.proxy) || '';
+  $('#networkInfo').textContent = networkSummaryText(S.network);
 
   const hint = $('#detectedHint');
   if (S.detectedSteamId) {
@@ -819,6 +1346,25 @@ function fillSettings(force = false) {
   $('#familyInfo').textContent = bits.join('；');
 
   ui.settingsDirty = false;
+  updateSettingsDirtyNote();
+}
+
+function networkSummaryText(n) {
+  if (!n) return '';
+  if (n.active) {
+    const src =
+      n.source === 'system'
+        ? '系统代理'
+        : n.source === 'config'
+          ? '手动指定'
+          : String(n.source || '').startsWith('env')
+            ? '环境变量'
+            : '';
+    return `当前生效：${n.proxyUrl}${src ? `（${src}）` : ''}`;
+  }
+  if (n.error) return `当前未启用代理：${n.error}`;
+  if (n.note) return `当前：${n.note}`;
+  return '当前生效：直连（未检测到可用的系统代理）';
 }
 
 function settingsPayload() {
@@ -828,6 +1374,7 @@ function settingsPayload() {
     steamApiKey: val('#steamApiKey'),
     leveldbUser: val('#leveldbUser'),
     familyToken: val('#familyToken'),
+    network: { proxy: val('#networkProxy') },
     engine: currentEngine(),
     llm: {
       baseUrl: val('#llmBaseUrl'),
@@ -872,7 +1419,9 @@ async function testSteam() {
     const r = await api('/api/test/steam', {
       steamApiKey: $('#steamApiKey').value.trim(),
       steamId64: $('#steamId64').value.trim(),
+      network: { proxy: $('#networkProxy').value.trim() },
     });
+    if (r.network) $('#networkInfo').textContent = networkSummaryText(r.network);
     el.textContent = r.ok ? r.message : '失败：' + r.error;
     el.className = 'test-result ' + (r.ok ? 'ok' : 'err');
   } catch (e) {
@@ -928,6 +1477,7 @@ async function restorePrompts() {
     $('#llmSystemPrompt').value = d.systemPrompt;
     $('#llmUserTemplate').value = d.userPromptTemplate;
     ui.settingsDirty = true;
+    updateSettingsDirtyNote();
     toast('已恢复默认提示词，记得点「保存设置」');
   } catch (e) {
     toast(e.message, true);
@@ -960,10 +1510,16 @@ async function doReset(scope) {
 function showTab(name) {
   ui.tab = name;
   $$('.tab').forEach((t) => t.classList.toggle('active', t.dataset.tab === name));
-  for (const t of ['new', 'grouped', 'overview', 'history', 'settings']) {
+  for (const t of ['new', 'grouped', 'overview', 'auto', 'history', 'settings']) {
     $(`#panel-${t}`).hidden = t !== name;
   }
   if (name === 'settings') fillSettings(false);
+  if (name === 'auto') {
+    renderRegroupRules(false);
+    renderRegroupPlan();
+    renderBackups();
+    renderApplies();
+  }
 }
 
 /* ---------------- 事件绑定 ---------------- */
@@ -975,12 +1531,39 @@ function bindEvents() {
   $('#bannerSettings').addEventListener('click', () => showTab('settings'));
 
   $$('.tab').forEach((t) => t.addEventListener('click', () => showTab(t.dataset.tab)));
+  // 顶部统计卡：点击跳到对应页面
+  $$('.stat[data-jump]').forEach((el) => el.addEventListener('click', () => showTab(el.dataset.jump)));
 
-  // 分组总览 / 卡片上的重新生成、已看过、忽略
+  // 分组总览 / 卡片上的采用、重新生成、已看过、忽略
   document.addEventListener('click', (e) => {
     const ov = e.target.closest('[data-ov]');
     if (ov) {
       handleOverviewAction(ov);
+      return;
+    }
+    const planBtn = e.target.closest('[data-plan]');
+    if (planBtn) {
+      const act = planBtn.dataset.plan;
+      if (act === 'apply') applyPlan(planBtn);
+      else if (act === 'regen') generateRegroupPlan();
+      else if (act === 'discard') discardPlan(planBtn);
+      else if (act === 'to-settings') showTab('settings');
+      else if (act === 'expand' || act === 'collapse') {
+        const open = act === 'expand';
+        $$('.plan-group', $('#regroupPlanArea')).forEach((d) => {
+          d.open = open;
+        });
+      }
+      return;
+    }
+    const undoBtn = e.target.closest('[data-undo-apply]');
+    if (undoBtn) {
+      undoApply(undoBtn.dataset.undoApply, undoBtn);
+      return;
+    }
+    const backupBtn = e.target.closest('[data-backup]');
+    if (backupBtn) {
+      restoreBackup(backupBtn.dataset.backup, backupBtn);
       return;
     }
     const act = e.target.closest('[data-act]');
@@ -988,6 +1571,7 @@ function bindEvents() {
     const appid = Number(act.dataset.appid);
     const mode = act.dataset.mode;
     const kind = act.dataset.act;
+    if (kind === 'apply') applyItems({ appids: [appid] }, act);
     if (kind === 'regen') regen(appid, mode, act);
     if (kind === 'ack') ackItem(appid);
     if (kind === 'ignore') {
@@ -997,6 +1581,20 @@ function bindEvents() {
     if (kind === 'unignore') unignoreItem(appid, act.dataset.name || '');
   });
 
+  $('#btnApplyAllNew').addEventListener('click', (e) => applyAll('new', e.currentTarget));
+  $('#btnApplyAllGrouped').addEventListener('click', (e) => applyAll('grouped', e.currentTarget));
+  $('#btnSaveRules').addEventListener('click', (e) => saveRules(e.currentTarget));
+  $('#btnRegroupPlan').addEventListener('click', () => generateRegroupPlan());
+  $('#btnExampleRules').addEventListener('click', () => {
+    const ta = $('#regroupRules');
+    if (!ta) return;
+    if (ta.value.trim() && ta.value.trim() !== EXAMPLE_RULES && !confirm('用示例规则替换当前内容？')) return;
+    ta.value = EXAMPLE_RULES;
+    ui.rulesDirty = true;
+    updateRulesStatus();
+    ta.focus();
+  });
+
   $('#btnDescribeAll').addEventListener('click', () => startOverviewJob('/api/overview/describe', {}, $('#btnDescribeAll')));
 
   document.addEventListener('input', (e) => {
@@ -1004,11 +1602,21 @@ function bindEvents() {
     if (t.classList && t.classList.contains('expect-input')) {
       ui.expectDrafts.set(t.dataset.group, t.value);
     }
-    if (t.closest && t.closest('#panel-settings')) ui.settingsDirty = true;
+    if (t.id === 'regroupRules') {
+      ui.rulesDirty = true;
+      updateRulesStatus();
+    }
+    if (t.closest && t.closest('#panel-settings')) {
+      ui.settingsDirty = true;
+      updateSettingsDirtyNote();
+    }
   });
   document.addEventListener('change', (e) => {
     const t = e.target;
-    if (t.closest && t.closest('#panel-settings')) ui.settingsDirty = true;
+    if (t.closest && t.closest('#panel-settings')) {
+      ui.settingsDirty = true;
+      updateSettingsDirtyNote();
+    }
     if (t.name === 'engine') toggleEngineAreas();
   });
 
@@ -1025,6 +1633,7 @@ function bindEvents() {
       $('#llmModel').value = p.model;
     }
     ui.settingsDirty = true;
+    updateSettingsDirtyNote();
   });
 
   $('#btnResetGrouped').addEventListener('click', () => {
@@ -1040,6 +1649,7 @@ function bindEvents() {
     if (e.target && e.target.id === 'btnUseDetected' && S && S.detectedSteamId) {
       $('#steamId64').value = S.detectedSteamId;
       ui.settingsDirty = true;
+      updateSettingsDirtyNote();
       toast('已填入检测到的 SteamID64');
     }
   });

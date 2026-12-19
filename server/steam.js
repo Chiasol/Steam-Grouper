@@ -4,6 +4,7 @@ import path from 'node:path';
 import { execFileSync } from 'node:child_process';
 import { ClassicLevel } from 'classic-level';
 import { findLevelDbDir, getSteamPath } from './paths.js';
+import { fetchWithRetry, netErrorReason, getProxyInfo } from './net.js';
 
 export function isSteamRunning() {
   try {
@@ -322,9 +323,14 @@ export async function fetchOwnedGames(apiKey, steamId64) {
 
   let res;
   try {
-    res = await fetch(url, { signal: AbortSignal.timeout(30000) });
+    res = await fetchWithRetry(url, {}, { attempts: 3, timeoutMs: 20000, delayMs: 800 });
   } catch (e) {
-    const err = new Error(`连接 Steam API 失败（${e.message}）。请检查网络后重试。`);
+    const reason = netErrorReason(e);
+    const p = getProxyInfo();
+    const tip = p.active
+      ? `当前已启用代理 ${p.proxyUrl}，请确认代理软件能正常访问 Steam；也可在「设置 → Steam 连接 → 网络代理」改为 direct 直连。`
+      : '请检查网络后重试；如果本机开着代理软件，可到「设置 → Steam 连接 → 网络代理」手动填代理地址（或留空自动使用系统代理）。';
+    const err = new Error(`连接 Steam API 失败（${reason}，已尝试 3 次）。${tip}`);
     err.code = 'STEAM_NETWORK';
     throw err;
   }

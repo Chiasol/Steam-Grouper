@@ -1,7 +1,7 @@
 import crypto from 'node:crypto';
 import { loadConfig, loadDb, saveDb } from './store.js';
 import { callChat, parseJsonLoose } from './engine.js';
-import { describeNamingConvention } from './naming.js';
+import { createGroupNameAllocator, describeNamingConvention, parseSeriesPrefix, stripSeriesPrefix } from './naming.js';
 import { ensureMetas, metaIsFresh } from './metadata.js';
 import { runJob, UserError } from './jobs.js';
 
@@ -326,10 +326,18 @@ const cleanText = (v, max) =>
 export function parseAnalyzePayload(text, { name, memberIds = [], newIds = [], existingNames = [] }) {
   const data = parseJsonLoose(text);
   const d = Array.isArray(data) ? {} : data || {};
-  const suggestedName = cleanText(d.suggested_name ?? d.suggestedName ?? d.group_name ?? d.name, 40) || name;
+  const alloc = createGroupNameAllocator(existingNames || []);
+  let suggestedName = cleanText(d.suggested_name ?? d.suggestedName ?? d.group_name ?? d.name, 40) || name;
+  // 现有分组带编号前缀（如「09 | Strategy & Sim」）时，改后的组名沿用本组原编号前缀
+  const targetPrefix = parseSeriesPrefix(name);
+  if (targetPrefix) {
+    const core = stripSeriesPrefix(suggestedName) || cleanText(name, 40);
+    const rawName = String(name || '').trim();
+    const prefixText = rawName.slice(0, rawName.length - targetPrefix.rest.length);
+    suggestedName = `${prefixText}${core}`.slice(0, 60);
+  }
   const nameReason = cleanText(d.name_reason ?? d.nameReason, 160);
 
-  const existing = new Set((existingNames || []).map(String));
   const rawMembers = Array.isArray(d.members) ? d.members : Array.isArray(d.games) ? d.games : [];
   const memberMap = new Map();
   for (const r of rawMembers) {
@@ -347,10 +355,11 @@ export function parseAnalyzePayload(text, { name, memberIds = [], newIds = [], e
     const actionRaw = String(r.action ?? r.verdict ?? '').toLowerCase();
     const reason = cleanText(r.reason ?? r.why, 120);
     if (actionRaw === 'move' || actionRaw === 'remove' || actionRaw === '移出') {
-      const toGroup = cleanText(r.to_group ?? r.toGroup ?? r.target ?? r.group, 40);
+      const rawTo = cleanText(r.to_group ?? r.toGroup ?? r.target ?? r.group, 60);
+      const norm = rawTo ? alloc.normalize(rawTo) : { group: '', isNewGroup: false };
+      const toGroup = norm.group;
       if (toGroup && toGroup !== name) {
-        const isNewGroup = r.new_group === true || r.newGroup === true || !existing.has(toGroup);
-        members.push({ appid: id, action: 'move', toGroup, isNewGroup, reason: reason || `建议移到「${toGroup}」` });
+        members.push({ appid: id, action: 'move', toGroup, isNewGroup: norm.isNewGroup, reason: reason || `建议移到「${toGroup}」` });
         continue;
       }
       members.push({ appid: id, action: 'keep', toGroup: '', isNewGroup: false, reason: reason || '模型未给出有效目标分组，暂按保留显示', missing: true });

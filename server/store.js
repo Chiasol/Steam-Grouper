@@ -33,6 +33,8 @@ export function defaultConfig() {
     rules: { minScore: 0.1 },
     scan: { groupedPerRun: 20, batchSize: 20, metaPerRun: 36 },
     ignoreCollections: [...DEFAULT_IGNORED_COMMUNITY],
+    regroup: { rules: '', batchSize: 24, metaBudget: 80 },
+    network: { proxy: '' }, // '' = 自动跟随系统代理；'direct' = 强制直连；也可以填 http://主机:端口
   };
 }
 
@@ -50,6 +52,8 @@ export function defaultDb() {
     family: null,
     metaCache: {},
     groupProfiles: {},
+    regroupPlan: null, // 按规则重新生成的待确认方案（预览用，不写 Steam）
+    applies: [], // 写入 Steam / 恢复备份的记录
     runs: [],
     warnings: [],
   };
@@ -109,6 +113,18 @@ export function mergeConfig(base, patch) {
   if (Array.isArray(patch.ignoreCollections)) {
     cfg.ignoreCollections = [...new Set(patch.ignoreCollections.map((s) => String(s).trim()).filter(Boolean))];
   }
+  if (patch.regroup && typeof patch.regroup === 'object') {
+    if (typeof patch.regroup.rules === 'string') cfg.regroup.rules = patch.regroup.rules.slice(0, 6000);
+    if (patch.regroup.batchSize !== undefined) {
+      cfg.regroup.batchSize = clampInt(patch.regroup.batchSize, 8, 40, cfg.regroup.batchSize);
+    }
+    if (patch.regroup.metaBudget !== undefined) {
+      cfg.regroup.metaBudget = clampInt(patch.regroup.metaBudget, 0, 300, cfg.regroup.metaBudget);
+    }
+  }
+  if (patch.network && typeof patch.network === 'object' && typeof patch.network.proxy === 'string') {
+    cfg.network.proxy = patch.network.proxy.trim().slice(0, 200);
+  }
   return cfg;
 }
 
@@ -154,6 +170,8 @@ export function loadDb() {
   if (db.family && typeof db.family !== 'object') db.family = null;
   if (!Array.isArray(db.runs)) db.runs = [];
   if (!Array.isArray(db.warnings)) db.warnings = [];
+  if (!Array.isArray(db.applies)) db.applies = [];
+  if (db.regroupPlan && typeof db.regroupPlan !== 'object') db.regroupPlan = null;
   return db;
 }
 
@@ -163,12 +181,13 @@ export function saveDb(db) {
 
 /** 引擎签名：决定「什么时候该重新生成新游戏建议」的一部分 */
 export function engineSignature(config) {
+  // v2：分组名匹配忽略编号前缀、新分组名按现有编号规则补齐，旧建议下次扫描自动重算
   if (config.engine === 'rules') {
-    return 'rules:' + String(config.rules && config.rules.minScore);
+    return 'v2:rules:' + String(config.rules && config.rules.minScore);
   }
   const l = config.llm || {};
   return (
-    'llm:' +
+    'v2:llm:' +
     crypto
       .createHash('sha1')
       .update(

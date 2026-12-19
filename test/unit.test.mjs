@@ -266,7 +266,7 @@ test('mergeConfig / validateConfigForSave: 合并、夹紧数值、提示词校�
 });
 
 test('steamId64ToAccountId: SteamID64 换算为 32 位账户 ID', () => {
-  assert.equal(steamId64ToAccountId('76561198411460354'), '451194626');
+  assert.equal(steamId64ToAccountId('76561198012345678'), '52079950');
   assert.equal(steamId64ToAccountId('76561197960265729'), '1');
   assert.equal(steamId64ToAccountId('76561197960265728'), '');
   assert.equal(steamId64ToAccountId('123'), '');
@@ -276,7 +276,7 @@ test('steamId64ToAccountId: SteamID64 换算为 32 位账户 ID', () => {
 test('readCloudStorageCollections: 读取新版 userdata/<id>/config/cloudstorage 里的分组', () => {
   const steam = fs.mkdtempSync(path.join(os.tmpdir(), 'sg-cloud-'));
   try {
-    const acct = '451194626';
+    const acct = '52079950';
     const dir = path.join(steam, 'userdata', acct, 'config', 'cloudstorage');
     fs.mkdirSync(dir, { recursive: true });
     const coll = (id, name, added, removed = []) => ({

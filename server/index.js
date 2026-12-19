@@ -3,7 +3,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { spawn } from 'node:child_process';
 import { DATA_DIR, PUBLIC_DIR, ensureDataDir } from './paths.js';
-import { defaultConfig, validateConfigForSave, saveConfig, loadDb, saveDb } from './store.js';
+import { defaultConfig, validateConfigForSave, saveConfig, loadConfig, loadDb, saveDb } from './store.js';
 import { DEFAULT_SYSTEM_PROMPT, DEFAULT_USER_TEMPLATE } from './prompts.js';
 import { buildState } from './state.js';
 import { isSteamRunning, testSteamConnection } from './steam.js';
@@ -12,6 +12,16 @@ import { callLLM } from './engine.js';
 import { startScan, resuggestAppid, ackAppid, ignoreAppid, unignoreAppid } from './scan.js';
 import { getJob } from './jobs.js';
 import { startDescribeGroups, startAnalyzeGroup } from './overview.js';
+import { configureProxy, getProxyInfo } from './net.js';
+import { applySuggestions } from './apply.js';
+import { undoApply } from './undo.js';
+import {
+  startRegroupPlan,
+  applyRegroupPlan,
+  discardRegroupPlan,
+  restoreBackupToSteam,
+  saveRegroupRules,
+} from './regroup.js';
 
 const HOST = '127.0.0.1';
 const BASE_PORT = Number(process.env.SG_PORT) || 5178;
@@ -58,13 +68,18 @@ function sendJson(res, status, obj) {
 }
 
 function readJson(req, limit = 1024 * 1024) {
+  const bad = (message) => {
+    const err = new Error(message);
+    err.statusCode = 400;
+    return err;
+  };
   return new Promise((resolve, reject) => {
     let size = 0;
     const chunks = [];
     req.on('data', (c) => {
       size += c.length;
       if (size > limit) {
-        reject(new Error('请求体过大'));
+        reject(bad('请求体过大'));
         req.destroy();
         return;
       }
@@ -76,11 +91,20 @@ function readJson(req, limit = 1024 * 1024) {
         const obj = JSON.parse(Buffer.concat(chunks).toString('utf8') || '{}');
         resolve(obj && typeof obj === 'object' ? obj : {});
       } catch {
-        reject(new Error('请求 JSON 格式错误'));
+        reject(bad('请求 JSON 格式错误'));
       }
     });
     req.on('error', reject);
   });
+}
+
+const CONFLICT_CODES = new Set(['STEAM_RUNNING', 'JOB_BUSY', 'STALE_PLAN', 'NO_PLAN', 'NOT_PENDING']);
+function errorStatus(e) {
+  return e && CONFLICT_CODES.has(e.code) ? 409 : 400;
+}
+
+function sendError(res, e) {
+  return sendJson(res, errorStatus(e), { ok: false, error: e.message, code: e.code || 'ERROR' });
 }
 
 async function handleApi(req, res, url) {
@@ -130,14 +154,18 @@ async function handleApi(req, res, url) {
     const body = await readJson(req);
     const errors = validateConfigForSave(body);
     if (errors.length) return sendJson(res, 400, { ok: false, error: errors.join('；') });
-    saveConfig(body);
+    const saved = saveConfig(body);
+    await configureProxy(saved.network && saved.network.proxy);
     return sendJson(res, 200, { ok: true, state: buildState() });
   }
 
   if (route === 'POST /api/test/steam') {
     const body = await readJson(req);
+    if (body.network && typeof body.network.proxy === 'string') {
+      await configureProxy(body.network.proxy);
+    }
     const r = await testSteamConnection(body.steamApiKey, body.steamId64);
-    return sendJson(res, 200, r);
+    return sendJson(res, 200, { ...r, network: getProxyInfo() });
   }
 
   if (route === 'POST /api/test/family') {
@@ -171,7 +199,7 @@ async function handleApi(req, res, url) {
       const state = await resuggestAppid(body.appid);
       return sendJson(res, 200, { ok: true, state });
     } catch (e) {
-      return sendJson(res, 400, { ok: false, error: e.message, code: e.code || 'ERROR' });
+      return sendError(res, e);
     }
   }
 
@@ -181,7 +209,7 @@ async function handleApi(req, res, url) {
       const state = ackAppid(body.appid);
       return sendJson(res, 200, { ok: true, state });
     } catch (e) {
-      return sendJson(res, 400, { ok: false, error: e.message, code: e.code || 'ERROR' });
+      return sendError(res, e);
     }
   }
 
@@ -191,7 +219,7 @@ async function handleApi(req, res, url) {
       const state = ignoreAppid(body.appid);
       return sendJson(res, 200, { ok: true, state });
     } catch (e) {
-      return sendJson(res, 400, { ok: false, error: e.message, code: e.code || 'ERROR' });
+      return sendError(res, e);
     }
   }
 
@@ -201,7 +229,7 @@ async function handleApi(req, res, url) {
       const state = unignoreAppid(body.appid);
       return sendJson(res, 200, { ok: true, state });
     } catch (e) {
-      return sendJson(res, 400, { ok: false, error: e.message, code: e.code || 'ERROR' });
+      return sendError(res, e);
     }
   }
 
@@ -211,7 +239,7 @@ async function handleApi(req, res, url) {
       const r = startDescribeGroups(body, buildState);
       return sendJson(res, 200, { ok: true, ...r });
     } catch (e) {
-      return sendJson(res, e.code === 'JOB_BUSY' ? 409 : 400, { ok: false, error: e.message, code: e.code || 'ERROR' });
+      return sendError(res, e);
     }
   }
 
@@ -221,7 +249,77 @@ async function handleApi(req, res, url) {
       const r = startAnalyzeGroup(body, buildState);
       return sendJson(res, 200, { ok: true, ...r });
     } catch (e) {
-      return sendJson(res, e.code === 'JOB_BUSY' ? 409 : 400, { ok: false, error: e.message, code: e.code || 'ERROR' });
+      return sendError(res, e);
+    }
+  }
+
+  /* ---------- 自动分组：采用建议 / 按规则重置并重新分组 / 备份恢复 ---------- */
+
+  if (route === 'POST /api/apply/suggestions') {
+    const body = await readJson(req);
+    try {
+      const r = await applySuggestions(body);
+      return sendJson(res, 200, r);
+    } catch (e) {
+      return sendError(res, e);
+    }
+  }
+
+  if (route === 'POST /api/applies/undo') {
+    const body = await readJson(req);
+    try {
+      const r = await undoApply(body);
+      return sendJson(res, 200, r);
+    } catch (e) {
+      return sendError(res, e);
+    }
+  }
+
+  if (route === 'POST /api/regroup/rules') {
+    const body = await readJson(req);
+    try {
+      const state = saveRegroupRules(body.rules);
+      return sendJson(res, 200, { ok: true, state, message: '分组规则已保存' });
+    } catch (e) {
+      return sendError(res, e);
+    }
+  }
+
+  if (route === 'POST /api/regroup/plan') {
+    const body = await readJson(req);
+    try {
+      const r = startRegroupPlan(body, buildState);
+      return sendJson(res, 200, { ok: true, ...r });
+    } catch (e) {
+      return sendError(res, e);
+    }
+  }
+
+  if (route === 'POST /api/regroup/apply') {
+    const body = await readJson(req);
+    try {
+      const r = await applyRegroupPlan(body);
+      return sendJson(res, 200, r);
+    } catch (e) {
+      return sendError(res, e);
+    }
+  }
+
+  if (route === 'POST /api/regroup/discard') {
+    try {
+      return sendJson(res, 200, discardRegroupPlan());
+    } catch (e) {
+      return sendError(res, e);
+    }
+  }
+
+  if (route === 'POST /api/backups/restore') {
+    const body = await readJson(req);
+    try {
+      const r = await restoreBackupToSteam(body);
+      return sendJson(res, 200, r);
+    } catch (e) {
+      return sendError(res, e);
     }
   }
 
@@ -291,7 +389,7 @@ const server = http.createServer(async (req, res) => {
       res.end('Method Not Allowed');
     }
   } catch (e) {
-    if (!res.headersSent) sendJson(res, 500, { ok: false, error: e && e.message ? e.message : String(e) });
+    if (!res.headersSent) sendJson(res, e.statusCode || 500, { ok: false, error: e && e.message ? e.message : String(e) });
     else res.end();
   }
 });
@@ -372,4 +470,23 @@ function listen(port, attempt = 0) {
   });
 }
 
+/** 启动前启用网络层：优先设置页指定的代理 / 环境变量，其次 Windows 系统代理 */
+async function initNetwork() {
+  try {
+    const info = await configureProxy(loadConfig().network && loadConfig().network.proxy);
+    if (info.active) {
+      console.log(`  网络代理：${info.proxyUrl}（${info.source}）`);
+    } else if (info.error) {
+      console.log(`  网络代理未启用：${info.error}（Steam 接口将直连）`);
+    } else if (info.note) {
+      console.log(`  网络代理：${info.note}`);
+    } else {
+      console.log('  网络代理：直连（未检测到可用的系统代理）');
+    }
+  } catch (e) {
+    console.error('初始化网络代理失败：', e && e.message ? e.message : e);
+  }
+}
+
+await initNetwork();
 listen(BASE_PORT);
