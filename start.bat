@@ -2,7 +2,7 @@
 chcp 936 >nul
 setlocal EnableExtensions
 cd /d "%~dp0"
-title Steam 分组助手
+title Steam 分组 AI 助手
 
 rem 手动调试/备用入口：平时请用 launcher.ps1（右键 -> 使用 PowerShell 运行）。带 --silent 时不暂停、不自动开浏览器，错误标记写进日志
 set "SG_SILENT="
@@ -16,9 +16,14 @@ set "LAD=%LOCALAPPDATA%"
 set "RAD=%APPDATA%"
 set "UP=%USERPROFILE%"
 
+rem 0) 便携包自带的 Node 运行时优先
+if exist "%~dp0runtime\node.exe" set "NODE_EXE=%~dp0runtime\node.exe"
+
 rem 1) PATH 里能找到就直接用
-for /f "delims=" %%I in ('where node.exe 2^>nul') do (
-  if not defined NODE_EXE set "NODE_EXE=%%I"
+if not defined NODE_EXE (
+  for /f "delims=" %%I in ('where node.exe 2^>nul') do (
+    if not defined NODE_EXE set "NODE_EXE=%%I"
+  )
 )
 
 rem 2) PATH 里没有，去常见安装位置找

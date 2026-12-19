@@ -130,6 +130,9 @@ function Read-InstallTail([int]$max) {
 }
 
 function Find-Node {
+  # 便携包自带的 Node 运行时优先（解压即用，不依赖本机安装 Node.js）
+  $bundled = Join-Path $base 'runtime\node.exe'
+  if (Test-Path -LiteralPath $bundled) { return $bundled }
   $cands = New-Object System.Collections.ArrayList
   $cmd = Get-Command node.exe -ErrorAction SilentlyContinue
   if ($cmd -and $cmd.Source) { [void]$cands.Add($cmd.Source) }

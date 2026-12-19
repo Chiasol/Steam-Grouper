@@ -1,7 +1,7 @@
 /**
- * 把已有的「新游戏 / 首次审视」建议直接写入 Steam 分组：
+ * 把已有的「新游戏 / 待确认」建议直接写入 Steam 分组：
  *   - 新游戏：加入建议的现有分组；若是新分组名则自动新建收藏集
- *   - 首次审视：建议保留当前分组 → 只归档；建议换组 → 从原有分组移出并加入目标组（没有则新建）
+ *   - 待确认：建议保留当前分组 → 只归档；建议换组 → 从原有分组移出并加入目标组（没有则新建）
  * 写入前自动备份，写入后更新本地状态（已采用的不再出现在待办里）。
  */
 import crypto from 'node:crypto';
@@ -172,9 +172,9 @@ export async function applySuggestions(body = {}) {
   }
   if (!ops.length && !keeps.length) {
     if (scope === 'grouped-keeps') {
-      throw new UserError('「首次审视」里没有可归档的「保留当前分组」建议（可能都已处理，或建议都是换组 / 新分组）。', 'NO_SUGGESTION');
+      throw new UserError('「已分组 · 待确认」里没有可归档的「保留当前分组」建议（可能都已处理，或建议都是换组 / 新分组）。', 'NO_SUGGESTION');
     }
-    const scopeLabel = scope === 'new' ? '「新游戏」' : '「首次审视」';
+    const scopeLabel = scope === 'new' ? '「未分组」' : '「已分组 · 待确认」';
     throw new UserError(
       missingSuggestion.length
         ? `${scopeLabel}里的游戏还没有生成建议，请先扫描生成建议后再采用。`
@@ -274,7 +274,7 @@ export async function applySuggestions(body = {}) {
   const parts = [];
   if (ops.length) {
     const bits = [];
-    if (added) bits.push(`${added} 款新游戏入组`);
+    if (added) bits.push(`${added} 款未分组游戏入组`);
     if (moved) bits.push(`${moved} 款换组`);
     parts.push(`已写入 Steam：${bits.join('、')}${createdGroups.length ? `（新建分组：${createdGroups.join('、')}）` : ''}`);
     if (writeResult && writeResult.changed) parts.push('原分组已备份，可在「记录与备份」页撤销这次采用');

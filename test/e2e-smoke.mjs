@@ -1,6 +1,6 @@
 /**
  * 端到端冒烟测试（真实 HTTP 服务 + 假 Steam 目录 + 无头 Edge/Chrome）：
- *   1) 页面加载、待处理两块卡片与调用量粗估渲染，无脚本错误
+ *   1) 页面加载、待处理两块卡片渲染、建议分组下拉列出全部分组、扫描历史无 tokens 列，无脚本错误
  *   2) 改卡片上的建议分组后「采用并写入」→ Steam 分组写入改过的组名 → 只撤销这次 → 恢复
  *   3) 按规则重置方案预览 → 确认写入 → 「只撤销这次重置」→ 分组与本地记录恢复
  *   4) 静态资源 / 模块加载正常；取消按钮空闲时隐藏
@@ -113,7 +113,23 @@ fs.writeFileSync(
     ignoredGames: {},
     metaCache: {},
     groupProfiles: {},
-    runs: [],
+    runs: [
+      {
+        id: 'seed-run',
+        at: now,
+        engine: 'llm',
+        owned: 6,
+        familyCount: 0,
+        newCount: 3,
+        groupedSuggested: 3,
+        groupedDeferred: 0,
+        generated: 2,
+        reused: 4,
+        failed: 0,
+        metaUsed: 0,
+        notes: [],
+      },
+    ],
     warnings: [],
   }),
 );
@@ -298,9 +314,8 @@ try {
   await waitFor(() => fetch(`${BASE}/api/state`).then((r) => r.ok).catch(() => false), { label: '本地服务启动' });
   const st0 = await fetch(`${BASE}/api/state`).then((r) => r.json());
   assert(typeof st0.csrfToken === 'string' && st0.csrfToken.length >= 16, 'state 应返回 csrfToken');
-  assert(st0.estimate && st0.estimate.scan && st0.estimate.regroup, 'state 应返回调用量粗估');
-  // 待处理 6 款里 4 款已有建议（Alpha/Beta/Delta/Epsilon），Zeta 与 Gamma 还没有 → 2 款、1 批
-  assert(st0.estimate.scan.calls === 1 && st0.estimate.scan.games === 2, `粗估应只计没有建议的 2 款待处理游戏，实际 ${JSON.stringify(st0.estimate.scan)}`);
+  assert(!('estimate' in st0), 'state 不应再返回调用量粗估');
+  assert(st0.history.length === 1 && !('tokensUsed' in st0.history[0]), '扫描历史不应再记录 tokensUsed');
 
   // 本地接口防护
   const noTok = await fetch(`${BASE}/api/apply/suggestions`, {
@@ -365,18 +380,45 @@ try {
     assert(ready, '卡片未渲染');
     const summary = await cdp.eval(`({
       badge: document.querySelector('#badgePending').textContent,
-      est: document.querySelector('#scanEstimate').textContent,
+      hasEstimateUi: !!document.querySelector('#scanEstimate, #regroupEstimate'),
       cancelHidden: document.querySelector('#btnCancelJob').hidden,
       pickHidden: document.querySelector('#btnApplyPickedNew').hidden,
       noSuggText: document.querySelectorAll('#listNew .card[data-appid="6"] .sugg-empty').length,
       groupedKeepChip: [...document.querySelectorAll('#listGrouped .card[data-appid="2"] .chip')].some(c => c.textContent.includes('保留当前分组')),
+      historyHead: document.querySelector('.table thead').textContent,
+      historyText: document.querySelector('#historyBody').textContent,
+      newHeading: document.querySelector('#secNew h3').textContent,
+      groupedHint: document.querySelector('#secGrouped .pending-head .hint'),
+      ackLabel: (document.querySelector('#listGrouped [data-act="ack"]') || {}).textContent || '',
+      noDescribeAll: !!document.querySelector('#btnDescribeAll'),
+      scanTitle: (document.querySelector('#btnScan') || {}).title || '',
+      ovHint: (document.querySelector('#panel-overview .hint') || {}).textContent || '',
     })`);
-    assert(summary.badge === '6', `待处理角标应为 6（3 新游戏 + 3 首次审视），实际 ${summary.badge}`);
-    assert(summary.est.includes('1 次模型调用'), `页面应显示调用量粗估，实际：${summary.est}`);
+    assert(summary.badge === '6', `待处理角标应为 6（3 未分组 + 3 待确认），实际 ${summary.badge}`);
+    assert(summary.hasEstimateUi === false, '页面不应再有 tokens 预估区域');
     assert(summary.cancelHidden === true, '空闲时取消任务按钮应隐藏');
     assert(summary.pickHidden === true, '未勾选时「采用所选」应隐藏');
-    assert(summary.noSuggText === 1, '没有建议的新游戏应显示占位提示');
-    assert(summary.groupedKeepChip === true, '首次审视应标注「建议保留当前分组」');
+    assert(summary.noSuggText === 1, '没有建议的未分组游戏应显示占位提示');
+    assert(summary.groupedKeepChip === true, '待确认应标注「建议保留当前分组」');
+    assert(!summary.historyHead.includes('tokens') && !summary.historyText.includes('1,234'), '扫描历史不应再有 tokens 列');
+    assert(summary.newHeading.startsWith('未分组') && !summary.newHeading.includes('新游戏'), `标题应为「未分组」，实际：${summary.newHeading}`);
+    assert(summary.groupedHint == null, '「已分组 · 待确认」不应再显示说明文字');
+    assert(summary.ackLabel.includes('归档') && !summary.ackLabel.includes('看过'), `按钮应为「归档」，实际：${summary.ackLabel}`);
+    assert(summary.noDescribeAll === false, '分组总览不应再有独立的「生成缺少的分组描述」按钮（已并入扫描）');
+    assert(summary.scanTitle.includes('描述'), `「扫描并生成建议」的悬浮说明应提到会补齐分组描述，实际：${summary.scanTitle}`);
+    assert(summary.ovHint.includes('扫描'), `分组总览说明应写明描述随扫描补齐，实际：${summary.ovHint}`);
+
+    // 建议分组下拉：输入框有值时也直接列出当前全部分组，点选后写入输入框并标记已修改
+    await cdp.eval(`(() => { const el = document.querySelector('#grp-4'); el.focus(); el.click(); })()`);
+    const groupMenu = await cdp.eval(`(() => {
+      const menu = document.querySelector('#groupMenu');
+      return { hidden: menu.hidden, opts: [...menu.querySelectorAll('.group-option')].map(b => b.dataset.value) };
+    })()`);
+    assert(groupMenu.hidden === false, '聚焦建议分组输入框应显示下拉');
+    assert(['G1', 'G2', 'Fresh'].every((n) => groupMenu.opts.includes(n)), `下拉应列出全部当前分组与建议组，实际：${JSON.stringify(groupMenu.opts)}`);
+    await cdp.eval(`document.querySelector('#groupMenu .group-option[data-value="G1"]').click()`);
+    const pickedGroup = await cdp.eval(`({ value: document.querySelector('#grp-4').value, edited: document.querySelector('#grp-4').classList.contains('edited'), menuHidden: document.querySelector('#groupMenu').hidden })`);
+    assert(pickedGroup.value === 'G1' && pickedGroup.edited === true && pickedGroup.menuHidden === true, `点选下拉项后应写入并收起：${JSON.stringify(pickedGroup)}`);
 
     // --- 1) 改卡片上的分组后单条采用并写入 ---
     await cdp.eval(`(() => {
@@ -426,8 +468,6 @@ try {
     await cdp.eval(`document.querySelector('.tab[data-tab="auto"]').click()`);
     const planVisible = await waitFor(async () => cdp.eval(`!!document.querySelector('#regroupPlanArea [data-plan="apply"]')`), { label: '方案预览渲染' });
     assert(planVisible, '方案预览未渲染');
-    const regroupEst = await cdp.eval(`document.querySelector('#regroupEstimate').textContent`);
-    assert(regroupEst.includes('次模型调用'), `自动分组页应显示调用量粗估，实际：${regroupEst}`);
     await cdp.eval(`document.querySelector('#regroupPlanArea [data-plan="apply"]').click()`);
     await waitFor(async () => steamCollections() === 'Action:1,4|Puzzle:2,3', { label: '按规则重置写入 Steam' });
     await cdp.eval(`document.querySelector('.tab[data-tab="history"]').click()`);
@@ -458,7 +498,7 @@ try {
       newCards: [...document.querySelectorAll('#listNew .card')].map(c => c.dataset.appid),
       toast: document.querySelector('#toast').textContent,
     })`);
-    assert(afterUndo.newCards.includes('4'), '撤销重置后，原来的新游戏建议应回到待办');
+    assert(afterUndo.newCards.includes('4'), '撤销重置后，原来的未分组建议应回到待办');
     assert(afterUndo.toast.includes('已撤销这次按规则重置') || afterUndo.toast.includes('已撤销'), `撤销提示：${afterUndo.toast}`);
 
     // --- 3) 模块拆分后各标签页与设置页可正常切换，无脚本错误 ---
@@ -472,7 +512,7 @@ try {
     })`);
     assert(settingsOk.steamIdFilled && settingsOk.hasExport && settingsOk.hasImport, '设置页应正常填充并包含导出/导入按钮');
     assert(pageErrors.length === 0, '页面出现脚本错误：\n' + pageErrors.join('\n'));
-    console.log('E2E 全部通过：页面渲染、改分组采用并撤销、规则重置与撤销重置、接口防护、设置导出导入');
+    console.log('E2E 全部通过：页面渲染与下拉/归档/无 tokens 列、改分组采用并撤销、规则重置与撤销重置、接口防护、设置导出导入');
   }
 } catch (e) {
   exitCode = 1;

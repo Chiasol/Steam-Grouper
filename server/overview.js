@@ -254,10 +254,10 @@ export function parseDescribePayload(text, names) {
   return out;
 }
 
-export async function requestGroupDescriptions(config, db, targets) {
+export async function requestGroupDescriptions(config, db, targets, { signal } = {}) {
   const gamesMap = gamesMapOf(db);
   const user = buildDescribeUserPrompt(db, targets, gamesMap);
-  const content = await callChat(config.llm, { system: DESCRIBE_SYSTEM_PROMPT, user, temperature: 0.2 });
+  const content = await callChat(config.llm, { system: DESCRIBE_SYSTEM_PROMPT, user, temperature: 0.2, signal });
   return parseDescribePayload(
     content,
     targets.map((t) => t.name),
@@ -412,27 +412,48 @@ function llmReady(config) {
   return !!(config.llm && config.llm.baseUrl && config.llm.model);
 }
 
-/** 补全指定游戏的资料（跳过有效缓存；手动触发时允许重试此前失败的） */
-async function refreshMetas(job, db, ids, { fromPct, toPct, label }) {
+/** 补全指定游戏的资料（跳过有效缓存；手动触发时允许重试此前失败的）；budgetLimit 为调用方可给的抓取上限 */
+async function refreshMetas(job, db, ids, { fromPct, toPct, label, signal, persist = true, budgetLimit = null }) {
   const need = [...new Set(ids.map(Number).filter(Number.isFinite))].filter((id) => !metaIsFresh(db.metaCache[String(id)]));
-  if (!need.length) return;
+  if (!need.length) return { used: 0, truncated: false };
   for (const id of need) {
     const m = db.metaCache[String(id)];
     if (m && m.failed) delete db.metaCache[String(id)];
   }
-  const budget = Math.min(60, need.length);
+  const limited = budgetLimit != null && Number.isFinite(Number(budgetLimit));
+  const budget = limited ? Math.max(0, Math.min(60, need.length, Math.floor(Number(budgetLimit)))) : Math.min(60, need.length);
+  if (budget <= 0) return { used: 0, truncated: true };
   job.update('meta', fromPct, `${label}（需要补 ${need.length} 款资料）…`);
-  await ensureMetas(need, db, {
+  const r = await ensureMetas(need, db, {
     budget,
+    signal: signal || job.signal,
     onProgress: (used, total) =>
       job.update('meta', fromPct + Math.floor((used / Math.max(1, total)) * (toPct - fromPct)), `${label}（补资料 ${used}/${total}）…`),
   });
-  saveDb(db);
+  if (persist) saveDb(db);
+  return { used: (r && r.used) || 0, truncated: !!(r && r.truncated) };
 }
 
-export async function describeGroupsJob(job, { names, force } = {}) {
-  const config = loadConfig();
-  const db = loadDb();
+const DESCRIBE_BATCH_SIZE = 8;
+
+function chunkList(arr, size) {
+  const out = [];
+  for (let i = 0; i < arr.length; i += size) out.push(arr.slice(i, i + size));
+  return out;
+}
+
+/**
+ * 生成分组分类描述。
+ * 默认独立读写数据库；扫描任务会传入现有 db/config 并设 persist=false，把描述生成并入扫描的进度与保存。
+ * pct 用于把本函数的内部进度（0–100）映射到调用方的进度区间；
+ * metaBudget 为资料抓取上限（扫描传入剩余额度），onMeta 回调告知本次实际抓取数与是否被截断。
+ */
+export async function describeGroupsJob(
+  job,
+  { names, force, db: dbIn, config: configIn, pct = (v) => v, signal, persist = true, metaBudget = null, onMeta = null } = {},
+) {
+  const config = configIn || loadConfig();
+  const db = dbIn || loadDb();
   const gamesMap = gamesMapOf(db);
   const views = groupViewsOf(db, config);
   const wanted = Array.isArray(names) && names.length ? new Set(names.map(String)) : null;
@@ -451,7 +472,7 @@ export async function describeGroupsJob(job, { names, force } = {}) {
   }
 
   if (config.engine !== 'llm') {
-    job.update('desc', 55, '按标签统计生成分类描述…');
+    job.update('desc', pct(55), '按标签统计生成分类描述…');
     const now = nowIso();
     for (const g of targets) {
       const prof = db.groupProfiles[g.name] || {};
@@ -461,7 +482,7 @@ export async function describeGroupsJob(job, { names, force } = {}) {
       prof.descSig = memberSig(g.appids);
       db.groupProfiles[g.name] = prof;
     }
-    saveDb(db);
+    if (persist) saveDb(db);
     return `已为 ${targets.length} 个分组生成分类描述（标签统计）`;
   }
 
@@ -469,11 +490,41 @@ export async function describeGroupsJob(job, { names, force } = {}) {
 
   const ids = [];
   for (const g of targets) ids.push(...g.appids);
-  await refreshMetas(job, db, ids, { fromPct: 8, toPct: 48, label: '补全游戏资料' });
+  const metaRes = await refreshMetas(job, db, ids, {
+    fromPct: pct(8),
+    toPct: pct(48),
+    label: '补全游戏资料',
+    signal,
+    persist,
+    budgetLimit: metaBudget,
+  });
+  if (typeof onMeta === 'function') onMeta(metaRes);
 
-  job.update('desc', 52, `正在生成 ${targets.length} 个分组的分类描述…`);
-  const map = await requestGroupDescriptions(config, db, targets);
-  if (!map.size) throw new UserError('大模型没有返回可用的分类描述，请重试。', 'NO_RESULT');
+  // 分组多时分批请求，避免单次提示词过长导致超时或返回不完整
+  const batches = chunkList(targets, DESCRIBE_BATCH_SIZE);
+  const map = new Map();
+  const batchErrors = [];
+  for (let i = 0; i < batches.length; i++) {
+    if (typeof job.throwIfCancelled === 'function') job.throwIfCancelled();
+    if (job.cancelled || (job.signal && job.signal.aborted)) {
+      const e = new Error('任务已取消');
+      e.code = 'CANCELLED';
+      throw e;
+    }
+    const batch = batches[i];
+    job.update('desc', pct(52 + Math.floor((i / batches.length) * 38)), `正在生成分类描述（第 ${i + 1}/${batches.length} 批，共 ${targets.length} 个分组）…`);
+    try {
+      const part = await requestGroupDescriptions(config, db, batch, { signal });
+      for (const [name, description] of part) if (!map.has(name)) map.set(name, description);
+    } catch (e) {
+      if (job.cancelled || (job.signal && job.signal.aborted) || (e && (e.code === 'CANCELLED' || e.name === 'AbortError'))) throw e;
+      batchErrors.push(e && e.message ? e.message : String(e));
+    }
+  }
+  if (!map.size) {
+    throw new UserError(batchErrors.length ? `大模型没有返回可用的分类描述（${batchErrors[0]}），请重试。` : '大模型没有返回可用的分类描述，请重试。', 'NO_RESULT');
+  }
+  job.update('desc', pct(92), '保存分类描述…');
 
   const now = nowIso();
   for (const g of targets) {
@@ -486,9 +537,9 @@ export async function describeGroupsJob(job, { names, force } = {}) {
     prof.descSig = memberSig(g.appids);
     db.groupProfiles[g.name] = prof;
   }
-  saveDb(db);
+  if (persist) saveDb(db);
   const missing = targets.filter((g) => !map.has(g.name)).map((g) => g.name);
-  return `已生成 ${map.size} 个分组的分类描述${missing.length ? `；${missing.length} 个分组模型未返回（${missing.join('、')}），可再点一次重试` : ''}`;
+  return `已生成 ${map.size} 个分组的分类描述${missing.length ? `；${missing.length} 个分组模型未返回（${missing.join('、')}），可在分组总览里对该组点「重新生成描述」` : ''}`;
 }
 
 export async function analyzeGroupJob(job, { name, expectation } = {}) {
@@ -520,7 +571,7 @@ export async function analyzeGroupJob(job, { name, expectation } = {}) {
   await refreshMetas(job, db, [...target.appids, ...ungroupedIds], { fromPct: 8, toPct: 40, label: '补全游戏资料' });
 
   const profile = db.groupProfiles[groupName] || {};
-  job.update('analyze', 46, '正在让大模型按预期给组名建议并重新分类（组内游戏 + 新游戏）…');
+  job.update('analyze', 46, '正在让大模型按预期给组名建议并重新分类（组内游戏 + 未分组游戏）…');
   const user = buildAnalyzeUserPrompt({
     db,
     target,
@@ -564,7 +615,7 @@ export async function analyzeGroupJob(job, { name, expectation } = {}) {
 
   const moved = parsed.members.filter((m) => m.action === 'move').length;
   const added = parsed.newGames.filter((m) => m.action === 'add').length;
-  return `「${groupName}」已按预期重新分析：组名建议「${parsed.suggestedName}」，建议移出 ${moved} 款、新游戏加入 ${added} 款`;
+  return `「${groupName}」已按预期重新分析：组名建议「${parsed.suggestedName}」，建议移出 ${moved} 款、未分组加入 ${added} 款`;
 }
 
 /* ---------------- 路由层调用的启动函数 ---------------- */

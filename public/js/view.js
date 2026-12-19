@@ -9,7 +9,6 @@ import {
   api,
   fmtPlaytime,
   fmtTime,
-  fmtTokens,
   confLabel,
   setPill,
   PRESETS,
@@ -31,8 +30,15 @@ export function renderAll() {
   if (!S) return;
   setPill(S.steamRunning);
 
-  $('#statNew').textContent = S.lastScanAt ? S.stats.newCount : '–';
-  $('#statGrouped').textContent = S.lastScanAt ? S.stats.groupedPending : '–';
+  const totalPending = S.pendingNew.length + S.pendingGrouped.length;
+  const statPendingEl = $('#statPending');
+  statPendingEl.textContent = S.lastScanAt ? totalPending : '–';
+  const statPendingCard = statPendingEl.closest('.stat');
+  if (statPendingCard) {
+    statPendingCard.title = S.lastScanAt
+      ? `未分组 ${S.pendingNew.length} 款 + 已分组 · 待确认 ${S.pendingGrouped.length} 款（点击查看）`
+      : '查看「待处理」';
+  }
   $('#statArchived').textContent = S.lastScanAt ? S.stats.archived : '–';
   const ownedEl = $('#statOwned');
   ownedEl.textContent = S.lastScanAt ? `${S.stats.owned}${S.stats.family ? '+' + S.stats.family : ''} / ${S.stats.groups}` : '–';
@@ -53,8 +59,8 @@ export function renderAll() {
   ]);
   for (const k of [...ui.picked]) if (!valid.has(k)) ui.picked.delete(k);
 
+  closeGroupMenu();
   renderBanners();
-  renderEstimates();
   renderGroupsSummary();
   renderList('new');
   renderList('grouped');
@@ -62,7 +68,6 @@ export function renderAll() {
   renderOverview();
   renderHistory();
   renderIgnored();
-  renderDatalist();
   renderRegroupRules();
   renderRegroupPlan();
   renderBackups();
@@ -75,33 +80,8 @@ export function renderAll() {
         ? 'htmlcache 数据库'
         : '';
   $('#localInfo').textContent = S.collectionsUserId
-    ? `上次扫描读取的 Steam 账户 ID：${S.collectionsUserId}${srcName ? `（来源：${srcName}）` : ''}；有效分组 ${S.stats.groups} 个。`
+    ? `本地账户 ${S.collectionsUserId}${srcName ? `（${srcName}）` : ''} · ${S.stats.groups} 个分组`
     : '';
-}
-
-/** 大模型调用量与 token 粗估（只给量级预期，实际以服务商账单为准） */
-export function renderEstimates() {
-  const se = $('#scanEstimate');
-  if (se && S.estimate && S.estimate.scan) {
-    const e = S.estimate.scan;
-    if (e.engine === 'llm' && (e.calls > 0 || e.tokens > 0)) {
-      let text = `下次扫描粗估：约 ${e.calls} 次模型调用 · 约 ${fmtTokens(e.tokens)} tokens（按当前 ${e.games} 款还没有建议的待处理游戏估算，重试另计）`;
-      if (e.force && e.force.calls > 0) {
-        text += `；「全部重新生成」约 ${e.force.calls} 次 · 约 ${fmtTokens(e.force.tokens)} tokens`;
-      }
-      se.textContent = text;
-    } else {
-      se.textContent = e.note || '';
-    }
-  }
-  const re = $('#regroupEstimate');
-  if (re && S.estimate && S.estimate.regroup) {
-    const g = S.estimate.regroup;
-    re.textContent =
-      g.engine === 'llm' && g.calls > 0
-        ? `生成方案粗估：约 ${g.calls} 次模型调用 · 约 ${fmtTokens(g.tokens)} tokens（${g.note}）`
-        : g.note || '';
-  }
 }
 
 /** 每块右上角的「采用所选（N）」按钮：有勾选才显示 */
@@ -122,9 +102,9 @@ export function updatePickedButtons() {
 export function renderBanners() {
   const msgs = [];
   if (!S.setup.steamConfigured) {
-    msgs.push('还差一步：先在「设置」里填写 SteamID64 和 Steam Web API Key，才能扫描库存。');
+    msgs.push('先在「设置」填写 SteamID64 与 API Key。');
   } else if (S.config.engine === 'llm' && !S.setup.llmConfigured) {
-    msgs.push('大模型配置不完整（缺少接口地址或模型名）。可以到「设置」补全，或改用「标签规则」引擎。');
+    msgs.push('大模型配置不完整（缺少接口地址或模型名），可补全设置或改用标签规则。');
   }
   $('#setupBanner').hidden = msgs.length === 0;
   $('#setupBannerText').textContent = msgs.join(' ');
@@ -146,22 +126,55 @@ export function renderGroupsSummary() {
   }
   if (!S.groups.length) {
     el.innerHTML =
-      '<span>Steam 里还没有可用的自定义分组：首次建议会直接提出几个新分组（标「建议新分组」），你照着在 Steam 里建即可。</span>';
+      '<span>Steam 里还没有自定义分组，新分组需按建议在 Steam 里新建。</span>';
     return;
   }
   el.innerHTML =
     '<span>现有分组：</span>' + S.groups.map((g) => `<span class="chip">${esc(g.name)} <b>${g.count}</b></span>`).join('');
 }
 
-export function renderDatalist() {
+/** 建议分组下拉：列出当前全部分组名（已有分组 + 已有建议里的组名），输入框可直接改或输入新组名 */
+export function groupOptions() {
   const names = new Set();
   if (S) {
     for (const g of S.allGroupNames || []) names.add(g);
-    for (const it of [...S.pendingNew, ...S.pendingGrouped]) {
+    for (const it of [...(S.pendingNew || []), ...(S.pendingGrouped || [])]) {
       if (it.suggestion && it.suggestion.group) names.add(it.suggestion.group);
     }
   }
-  $('#groupList').innerHTML = [...names].map((n) => `<option value="${esc(n)}"></option>`).join('');
+  return [...names].filter(Boolean);
+}
+
+export function closeGroupMenu() {
+  const menu = $('#groupMenu');
+  if (menu) {
+    menu.hidden = true;
+    menu.innerHTML = '';
+  }
+}
+
+export function openGroupMenu(input) {
+  const menu = $('#groupMenu');
+  if (!menu || !input) return;
+  const names = groupOptions();
+  if (!names.length) {
+    closeGroupMenu();
+    return;
+  }
+  const cur = String(input.value || '').trim();
+  menu.innerHTML = names
+    .map((n) => `<button type="button" class="group-option${n === cur ? ' active' : ''}" role="option" data-value="${esc(n)}">${esc(n)}</button>`)
+    .join('');
+  menu.hidden = false;
+  const r = input.getBoundingClientRect();
+  const width = Math.min(Math.max(r.width, 160), 280);
+  const left = Math.max(8, Math.min(r.left, window.innerWidth - width - 8));
+  const mh = Math.min(menu.scrollHeight || 0, 232);
+  let top = r.bottom + 4;
+  if (top + mh > window.innerHeight - 8) top = Math.max(8, r.top - mh - 4);
+  menu.style.width = width + 'px';
+  menu.style.left = left + 'px';
+  menu.style.top = top + 'px';
 }
 
 export function cardHtml(item, mode) {
@@ -188,7 +201,7 @@ export function cardHtml(item, mode) {
     suggBlock = `<div class="sugg">
       <div class="sugg-row">
         <label class="sugg-label" for="grp-${appid}">建议分组</label>
-        <input class="group-input" id="grp-${appid}" value="${esc(group)}" data-orig="${esc(group)}" list="groupList" autocomplete="off" title="建议分组，可直接改成其他现有分组名或新分组名后再采用">
+        <input class="group-input" id="grp-${appid}" value="${esc(group)}" data-orig="${esc(group)}" autocomplete="off" title="选择或输入分组名">
         ${verdict}${conf}
       </div>
       <p class="reason">${esc(s.reason || '（没有给出理由）')}</p>
@@ -212,21 +225,21 @@ export function cardHtml(item, mode) {
     : '';
   const ackBtn =
     mode === 'grouped'
-      ? `<button class="btn btn-sm" data-act="ack" data-appid="${appid}" type="button" title="标为已看过，之后不再出现在首次审视里">已看过</button>`
+      ? `<button class="btn btn-sm" data-act="ack" data-appid="${appid}" type="button" title="归档，不再出现在「待确认」里">归档</button>`
       : '';
-  const ignoreBtn = `<button class="btn btn-sm btn-ghost" data-act="ignore" data-appid="${appid}" type="button" title="不再为这款游戏生成建议；可在 设置 → 已忽略的游戏 里取消忽略">忽略</button>`;
+  const ignoreBtn = `<button class="btn btn-sm btn-ghost" data-act="ignore" data-appid="${appid}" type="button" title="不再生成建议（可在设置里取消忽略）">忽略</button>`;
   const pickBox =
     s && s.group
-      ? `<label class="pick-wrap" title="勾选后可点本块右上角「采用所选」只写入选中的游戏"><input class="pick" type="checkbox" data-appid="${appid}" data-mode="${mode}"${picked ? ' checked' : ''}><span>选择</span></label>`
+      ? `<label class="pick-wrap" title="用「采用所选」批量处理"><input class="pick" type="checkbox" data-appid="${appid}" data-mode="${mode}"${picked ? ' checked' : ''}><span>选择</span></label>`
       : '';
   let applyBtn = '';
   if (s && s.group && mode === 'new') {
-    applyBtn = `<button class="btn btn-sm btn-primary" data-act="apply" data-appid="${appid}" data-mode="new" type="button" title="把《${esc(item.name)}》加入「${esc(s.group)}」并写入 Steam（${s.isNewGroup ? '自动新建分组，' : ''}写入前自动备份；请先退出 Steam）">采用并写入</button>`;
+    applyBtn = `<button class="btn btn-sm btn-primary" data-act="apply" data-appid="${appid}" data-mode="new" type="button" title="加入「${esc(s.group)}」并写入 Steam（${s.isNewGroup ? '自动新建分组，' : ''}写入前自动备份）">采用并写入</button>`;
   } else if (s && s.group && mode === 'grouped') {
     const keep = (item.currentGroups || []).includes(s.group);
     applyBtn = keep
-      ? `<button class="btn btn-sm" data-act="apply" data-appid="${appid}" data-mode="grouped" type="button" title="保留在当前分组「${esc(s.group)}」：只归档这条建议，不改 Steam">采用（保留）</button>`
-      : `<button class="btn btn-sm btn-primary" data-act="apply" data-appid="${appid}" data-mode="grouped" type="button" title="把《${esc(item.name)}》从原分组移到「${esc(s.group)}」并写入 Steam（${s.isNewGroup ? '自动新建分组，' : ''}写入前自动备份；请先退出 Steam）">采用并移动</button>`;
+      ? `<button class="btn btn-sm" data-act="apply" data-appid="${appid}" data-mode="grouped" type="button" title="保留在「${esc(s.group)}」并归档">采用（保留）</button>`
+      : `<button class="btn btn-sm btn-primary" data-act="apply" data-appid="${appid}" data-mode="grouped" type="button" title="移到「${esc(s.group)}」并写入 Steam（${s.isNewGroup ? '自动新建分组，' : ''}写入前自动备份）">采用并移动</button>`;
   }
   return `<article class="card${picked ? ' picked' : ''}" data-appid="${appid}" data-mode="${mode}">
     <div class="card-media"><img loading="lazy" src="${esc(item.headerUrl)}" alt="" onerror="this.classList.add('broken')"></div>
@@ -253,12 +266,12 @@ export function renderList(mode) {
   const el = mode === 'new' ? $('#listNew') : $('#listGrouped');
 
   if (!S.lastScanAt) {
-    el.innerHTML = `<div class="empty"><b>还没有扫描过</b>先在「设置」里填好 Steam 信息，退出 Steam 后点右上角「扫描并生成建议」。</div>`;
+    el.innerHTML = `<div class="empty"><b>还没有扫描过</b>先扫描一次。</div>`;
   } else if (!items.length) {
     el.innerHTML =
       mode === 'new'
-        ? `<div class="empty"><b>没有未分组的新游戏</b>库存里的游戏都已经在某个分组里了，这里暂时不用处理。</div>`
-        : `<div class="empty"><b>没有需要首次审视的游戏</b>已分组的游戏都已经给过一次建议，之后不会再出现。</div>`;
+        ? `<div class="empty"><b>没有未分组的游戏</b></div>`
+        : `<div class="empty"><b>没有待确认的已分组游戏</b></div>`;
   } else {
     el.innerHTML = items.map((it) => cardHtml(it, mode)).join('');
   }
@@ -268,7 +281,7 @@ export function renderList(mode) {
     const dn = $('#deferredNote');
     dn.hidden = !d;
     dn.textContent = d
-      ? `还有 ${d} 款已分组游戏排在本轮上限（${S.config.scan.groupedPerRun} 款）之外，下次扫描会继续做首次审视；可在「设置 → 扫描与提示」里调整上限。`
+      ? `另有 ${d} 款超出本轮上限，下次扫描继续提示。`
       : '';
   }
 }
@@ -306,7 +319,7 @@ function ovAnalysisHtml(g) {
   const hasPlan = a.moves.length || a.adds.length;
   const planBtn = hasPlan
     ? `<button class="btn btn-sm btn-primary" data-ov="copy-plan" data-group="${esc(g.name)}" type="button">复制调整清单（${a.moves.length + a.adds.length} 条）</button>`
-    : '<span class="field-hint">按新预期：组内游戏都保留，也没有新游戏需要加入本组。</span>';
+    : '<span class="field-hint">按新预期：组内都保留，无未分组游戏加入。</span>';
 
   return `<div class="an">
     <div class="an-head">
@@ -324,12 +337,12 @@ function ovAnalysisHtml(g) {
     <div class="an-stats">
       <span class="chip">保留 ${a.keepCount} 款</span>
       <span class="chip${a.moveCount ? ' chip-move' : ''}">建议移出 ${a.moveCount} 款</span>
-      <span class="chip${a.addCount ? ' chip-keep' : ''}">新游戏加入 ${a.addCount} 款</span>
-      <span class="chip">新游戏不加入 ${a.skipCount} 款</span>
+      <span class="chip${a.addCount ? ' chip-keep' : ''}">未分组加入 ${a.addCount} 款</span>
+      <span class="chip">未分组不加入 ${a.skipCount} 款</span>
     </div>
     ${a.moves.length ? `<h4 class="an-h">建议移出「${esc(g.name)}」的游戏（${a.moves.length}）</h4><ul class="an-list">${moveRows}</ul>` : ''}
-    ${a.adds.length ? `<h4 class="an-h">建议加入「${esc(g.name)}」的新游戏（${a.adds.length}）</h4><ul class="an-list">${addRows}</ul>` : ''}
-    ${a.skips.length ? `<h4 class="an-h">不加入本组的新游戏（${a.skipCount}）</h4><div class="an-skips">${skipChips}</div>` : ''}
+    ${a.adds.length ? `<h4 class="an-h">建议加入「${esc(g.name)}」的未分组游戏（${a.adds.length}）</h4><ul class="an-list">${addRows}</ul>` : ''}
+    ${a.skips.length ? `<h4 class="an-h">不加入本组的未分组游戏（${a.skipCount}）</h4><div class="an-skips">${skipChips}</div>` : ''}
     <div class="an-actions">${planBtn}</div>
   </div>`;
 }
@@ -339,7 +352,7 @@ function ovGroupHtml(g) {
   const descBlock = g.description
     ? `<p class="ov-desc">${esc(g.description)}</p>
        <p class="engine-note">分类描述 · 来源：${g.descSource === 'llm' ? '大模型' : '标签统计'}${g.descAt ? ' · ' + fmtTime(g.descAt) : ''}${g.descriptionStale ? ' <span class="chip chip-warn">分组成员已变动，描述可能过期</span>' : ''}</p>`
-    : `<p class="ov-desc ov-desc-empty">还没有分类描述。点右侧「生成描述」${S.config.engine === 'llm' ? '让大模型概括这个组实际在收什么游戏' : '按标签统计概括这个组'}。</p>`;
+    : `<p class="ov-desc ov-desc-empty">还没有分类描述。</p>`;
 
   const gamesHtml = g.games
     .map(
@@ -359,7 +372,7 @@ function ovGroupHtml(g) {
           <span class="removed-more">展开名单</span>
         </summary>
         <div class="removed-body">
-          <p class="field-hint">这些 appid 仍在 Steam 收藏里，但已不在账户库存——常见于喜加一领取后通过客服移除、退款或共享失效，只在本地缓存里留有痕迹。程序只标出、不改 Steam 分组，它们不参与分组建议、分类描述、预期分析与计数。<b>清理方法：</b>这些条目在 Steam 库里已不显示，无法从收藏页面单独拖出；要彻底清掉，只能在 Steam 里删除/解散这个收藏，再按组内现有游戏重新建一个同名收藏并手动分组（可参考本页上方的组内游戏名单）。不清理也不影响本程序的统计与建议。</p>
+          <p class="field-hint">已不在库存但仍在收藏里，不参与统计。清理需在 Steam 删除该收藏并重建。</p>
           <div class="removed-list">${(g.removed || [])
             .map(
               (x) => `<span class="removed-item" title="appid ${x.appid}">
@@ -385,12 +398,12 @@ function ovGroupHtml(g) {
     </div>
     ${ovAnalysisHtml(g)}
     <details class="expect-details" data-group="${esc(g.name)}"${open ? ' open' : ''}>
-      <summary>${g.expectation && g.analysis ? '修改我的预期 / 重新分析' : '描述与预期不符？写下你的预期，让 AI 给组名建议并重新分类'}</summary>
+      <summary>${g.expectation && g.analysis ? '修改预期 / 重新分析' : '按预期重新分析'}</summary>
       <div class="expect-body">
         <textarea class="expect-input" data-group="${esc(g.name)}" rows="2" placeholder="例如：这个组只收能双人同屏或联机的合作游戏；单人的、纯线上对战的不算。">${esc(expValue)}</textarea>
         <div class="field-row">
           <button class="btn btn-sm btn-primary" data-ov="analyze" data-group="${esc(g.name)}" type="button">${g.analysis ? '按新预期重新分析' : '按预期分析并重新分类'}</button>
-          <span class="field-hint">会按你的预期给出组名建议，并重新判断组内 ${g.count} 款游戏的去留，以及未分组的 ${S.overview.ungroupedCount} 款新游戏要不要加入本组。</span>
+          <span class="field-hint">重新判断组内 ${g.count} 款与未分组 ${S.overview.ungroupedCount} 款的归类。</span>
         </div>
       </div>
     </details>
@@ -406,22 +419,22 @@ export function renderOverview() {
   if (!el) return;
   const ov = S.overview;
   if (!S.lastScanAt || !ov) {
-    el.innerHTML = `<div class="empty"><b>还没有扫描过</b>先完成一次扫描，这里会按分组列出库存里的全部游戏。</div>`;
+    el.innerHTML = `<div class="empty"><b>还没有扫描过</b>扫描后这里会列出各分组。</div>`;
     return;
   }
   if (!ov.groups.length) {
-    el.innerHTML = `<div class="empty"><b>还没有带库存游戏的自定义分组</b>先在 Steam 里建几个分组并扫描一次，或先看「新游戏」里的建议。</div>`;
+    el.innerHTML = `<div class="empty"><b>还没有自定义分组</b>先在 Steam 里建分组并扫描。</div>`;
     return;
   }
   const topBar = ov.ungrouped.length
-    ? `<div class="ov-top"><span>未分组的新游戏 <b>${ov.ungrouped.length}</b> 款（每个组按预期分析时会一并判断是否该加入）：</span>${ov.ungrouped.map((x) => `<span class="chip"${x.family ? ' title="来自 Steam 家庭共享库"' : ''}>${esc(x.name)}${x.family ? ' <b>家庭库</b>' : ''}</span>`).join('')}</div>`
-    : `<div class="ov-top"><span>库存里的 ${ov.totalOwned} 款游戏都在某个分组里。</span></div>`;
+    ? `<div class="ov-top"><span>未分组 <b>${ov.ungrouped.length}</b> 款：</span>${ov.ungrouped.map((x) => `<span class="chip"${x.family ? ' title="来自 Steam 家庭共享库"' : ''}>${esc(x.name)}${x.family ? ' <b>家庭库</b>' : ''}</span>`).join('')}</div>`
+    : `<div class="ov-top"><span>${ov.totalOwned} 款游戏都已分组。</span></div>`;
   const removedNote = ov.removedTotal
-    ? `另有 <b>${ov.removedTotal}</b> 条已移除/失效的残留条目仍留在 Steam 分组里（不参与统计，可在对应分组里展开名单）。`
+    ? `另有 <b>${ov.removedTotal}</b> 条已移除 / 失效条目（不参与统计）。`
     : '';
   el.innerHTML =
     topBar +
-    `<p class="hint ov-total">共 ${ov.groups.length} 个分组，覆盖已分组的 ${ov.groupedCount} 款游戏；每个分组统计自有游戏 + 已读取的家庭共享库游戏（家庭库需要先在设置里填令牌）。${removedNote}</p>` +
+    `<p class="hint ov-total">共 ${ov.groups.length} 个分组，已分组 ${ov.groupedCount} 款游戏。${removedNote}</p>` +
     ov.groups.map(ovGroupHtml).join('');
 
   $$('.expect-details', el).forEach((d) => {
@@ -455,12 +468,12 @@ export function ovPlanText(g) {
     }
   }
   if (a.adds.length) {
-    lines.push('', '新游戏加入本组：');
+    lines.push('', '未分组游戏加入本组：');
     for (const m of a.adds) {
       lines.push(`- ${m.name} (${m.appid}) → 加入「${g.name}」｜${m.reason}`);
     }
   }
-  if (!a.moves.length && !a.adds.length) lines.push('', '无需调整：组内游戏都保留，新游戏都不加入。');
+  if (!a.moves.length && !a.adds.length) lines.push('', '无需调整：组内都保留，无未分组游戏加入。');
   return lines.join('\n');
 }
 
@@ -471,7 +484,7 @@ export function findOverviewGroup(name) {
 export function renderHistory() {
   const body = $('#historyBody');
   if (!S.history.length) {
-    body.innerHTML = '<tr><td colspan="9" style="text-align:center;color:var(--text-2);padding:26px">还没有扫描记录</td></tr>';
+    body.innerHTML = '<tr><td colspan="10" style="text-align:center;color:var(--text-2);padding:26px">还没有扫描记录</td></tr>';
     return;
   }
   body.innerHTML = S.history
@@ -543,7 +556,7 @@ export function updateRulesStatus(note = '') {
     el.textContent = `规则过长（${len}/${max} 字），请精简`;
     el.classList.add('err');
   } else if (ui.rulesDirty) {
-    el.textContent = `有未保存的修改 · ${len}/${max} 字（生成方案时会自动保存）`;
+    el.textContent = `有未保存的修改 · ${len}/${max} 字`;
   } else if (len) {
     el.textContent = `已保存 · ${len}/${max} 字`;
   } else {
@@ -586,11 +599,11 @@ export function renderRegroupPlan() {
         : '';
     const scanNote =
       !S.lastScanAt || !S.stats.owned
-        ? '<p class="field-hint">还没有可用的库存游戏：请先在「设置」填好 Steam 连接并扫描一次。</p>'
+        ? '<p class="field-hint">还没有库存游戏：请先在「设置」填好 Steam 连接并扫描。</p>'
         : '';
     area.innerHTML =
       engineNote +
-      `<div class="empty plan-empty"><b>还没有分组方案</b>在左侧写下你的分组规则后点「生成分组方案」，方案会先显示在这里，确认后再写入 Steam。${scanNote ? '<br>' + scanNote : ''}</div>`;
+      `<div class="empty plan-empty"><b>还没有分组方案</b>写下规则后点「生成分组方案」预览。${scanNote ? '<br>' + scanNote : ''}</div>`;
     return;
   }
 
@@ -645,7 +658,7 @@ export function renderRegroupPlan() {
       <button class="btn btn-primary" data-plan="apply" type="button">确认写入 Steam（重置并重新分组）</button>
       <button class="btn" data-plan="regen" type="button">重新生成方案</button>
       <button class="btn btn-danger" data-plan="discard" type="button">放弃方案</button>
-      <span class="field-hint">写入前请先完全退出 Steam；会先自动备份当前分组，可在下方恢复。</span>
+      <span class="field-hint">写入前请退出 Steam；会先自动备份。</span>
     </div>
   </div>`;
 }
@@ -656,7 +669,7 @@ export function renderBackups() {
   if (!el) return;
   const list = S.backups || [];
   if (!list.length) {
-    el.innerHTML = '<p class="field-hint backup-empty">还没有备份。第一次写入 Steam 前，会自动把原分组文件备份到 data/backups/。</p>';
+    el.innerHTML = '<p class="field-hint backup-empty">还没有备份。</p>';
     return;
   }
   el.innerHTML =
@@ -668,8 +681,8 @@ export function renderBackups() {
         const undoBtn = undoId
           ? `<button class="btn btn-sm btn-primary" data-undo-apply="${esc(undoId)}" type="button" title="${
               isRegroup
-                ? '只撤销这一次「按规则重置」：把分组恢复为这次写入之前的状态，之后的其他改动保持不动'
-                : '只撤销这一次「采用建议」：把那次写入的游戏移回写入前的分组，之后的其他改动保持不动；对应建议回到待办'
+                ? '只撤销这次重置，之后的改动保持不动'
+                : '只撤销这次采用，之后的改动保持不动'
             }">${isRegroup ? '只撤销这次重置' : '只撤销这次'}</button>`
           : '';
         return `<div class="backup-row">
@@ -693,7 +706,7 @@ export function renderApplies() {
   const list = S.applies || [];
   if (!list.length) {
     el.innerHTML =
-      '<h4 class="apply-title">最近写入记录</h4><p class="field-hint">还没有写入记录。采用建议或按规则写入后，会在这里留下记录。</p>';
+      '<h4 class="apply-title">最近写入记录</h4><p class="field-hint">还没有写入记录。</p>';
     return;
   }
   el.innerHTML =
@@ -783,7 +796,7 @@ export function fillSettings(force = false) {
     hint.innerHTML = `检测到本机最近登录的 SteamID64：<b>${esc(S.detectedSteamId)}</b> <button type="button" class="btn btn-sm" id="btnUseDetected">填入</button>`;
   } else {
     hint.hidden = false;
-    hint.textContent = S.lastScanAt ? '' : '没有自动检测到 SteamID64（Steam 未安装或未登录过），请手动填写。';
+    hint.textContent = S.lastScanAt ? '' : '未检测到 SteamID64，请手动填写。';
   }
 
   $$('input[name="engine"]').forEach((r) => {

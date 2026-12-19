@@ -6,7 +6,6 @@ import { buildOverview } from './overview.js';
 import { familyTokenInfo } from './family.js';
 import { getProxyInfo } from './net.js';
 import { createGroupNameAllocator } from './naming.js';
-import { estimateScan, estimateRegroup } from './estimate.js';
 
 function headerUrl(appid) {
   return `https://cdn.cloudflare.steamstatic.com/steam/apps/${appid}/header.jpg`;
@@ -96,25 +95,6 @@ export function buildState() {
     return { ...b, undoApplyId: linked ? linked.id : '', undoApplyKind: linked ? linked.kind : '' };
   });
 
-  const ignoredCount = Object.keys(db.ignoredGames || {}).length;
-  const libraryCount = Math.max(0, Object.keys(db.games || {}).length - ignoredCount);
-  const scanBase = {
-    config,
-    pendingNew: plan.newGames,
-    pendingGrouped: plan.groupedThisRun,
-    suggestions: db.suggestions || {},
-  };
-  const scanEst = estimateScan({ ...scanBase, force: false });
-  const forceEst = estimateScan({ ...scanBase, force: true });
-  const regroupEst = estimateRegroup({ config, gameCount: libraryCount, rules: (config.regroup && config.regroup.rules) || '' });
-  const estimate = {
-    scan: {
-      ...scanEst,
-      force: { calls: forceEst.calls, tokens: forceEst.tokens, games: forceEst.games, note: forceEst.note },
-    },
-    regroup: regroupEst,
-  };
-
   return {
     ok: true,
     steamRunning: isSteamRunning(),
@@ -164,7 +144,6 @@ export function buildState() {
     regroupPlan: db.regroupPlan && typeof db.regroupPlan === 'object' ? db.regroupPlan : null,
     applies,
     backups,
-    estimate,
     history: [...db.runs].slice(-30).reverse(),
     warnings: db.warnings || [],
     config,

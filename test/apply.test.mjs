@@ -163,7 +163,7 @@ test('applySuggestions: 单条新游戏入组 → 新建分组 → 保留归档 
   // 1) 单条：Delta 新游戏加入现有 G2
   const r1 = await applyMod.applySuggestions({ appids: [4] });
   assert.equal(r1.ok, true);
-  assert.match(r1.message, /1 款新游戏入组/);
+  assert.match(r1.message, /1 款未分组游戏入组/);
   assert.equal(r1.summary.added, 1);
   assert.deepEqual(steamCollections(), ['G1:1,2', 'G2:3,4']);
   assert.equal(r1.state.stats.newCount, 1);

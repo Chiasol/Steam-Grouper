@@ -10,6 +10,7 @@ import {
   statsDescription,
   buildAnalyzeUserPrompt,
   requestGroupDescriptions,
+  describeGroupsJob,
 } from '../server/overview.js';
 import { isLazyKeep, parseJsonLoose } from '../server/engine.js';
 import { runJob, getJob } from '../server/jobs.js';
@@ -299,6 +300,80 @@ test('requestGroupDescriptions: 通过 OpenAI 兼容接口请求分类描述并�
     assert.match(seen.system, /分类描述/);
     assert.match(seen.user, /- 动作（2 款）：/);
     assert.match(seen.user, /类型：动作\/标签：Roguelike|标签：Roguelike/);
+  } finally {
+    server.close();
+  }
+});
+
+test('describeGroupsJob: 可注入 db/config 与进度映射，只补缺失/过期描述且不落盘', async () => {
+  const db = {
+    games: { 1: { name: '动作一', playtime: 100 }, 2: { name: '休闲一', playtime: 50 } },
+    groups: [
+      { name: '动作', appids: [1] },
+      { name: '休闲', appids: [2] },
+      { name: '空组', appids: [99] },
+    ],
+    groupProfiles: {},
+    metaCache: {
+      1: { genres: ['动作'], tags: ['Roguelike'] },
+      2: { genres: ['休闲'], tags: ['Cozy'] },
+    },
+    ignoredGames: {},
+  };
+  const config = { engine: 'rules', ignoreCollections: [] };
+  const updates = [];
+  const job = { update: (stage, pct, msg) => updates.push({ stage, pct, msg }), signal: { aborted: false } };
+  const msg = await describeGroupsJob(job, { db, config, pct: (v) => 90 + Math.round((v / 100) * 9), persist: false });
+  assert.match(msg, /已为 2 个分组生成分类描述（标签统计）/);
+  assert.match(db.groupProfiles['动作'].description, /动作/);
+  assert.match(db.groupProfiles['休闲'].description, /休闲/);
+  assert.equal(db.groupProfiles['空组'], undefined, '没有已拥有成员的分组不生成描述');
+  assert.equal(updates.at(-1).stage, 'desc');
+  assert.equal(updates.at(-1).pct, 95, '内部进度 55 应映射到调用方区间（90 + 5）');
+
+  // 描述已最新时不再重复生成
+  const msg2 = await describeGroupsJob({ update() {}, signal: { aborted: false } }, { db, config, persist: false });
+  assert.match(msg2, /都是最新/);
+});
+
+test('describeGroupsJob: 大模型描述按 8 组分批请求，资料抓取额度为 0 时不抓取并回报截断', async () => {
+  const names = Array.from({ length: 9 }, (_, i) => `G${i + 1}`);
+  let calls = 0;
+  const server = http.createServer((req, res) => {
+    let body = '';
+    req.on('data', (c) => (body += c));
+    req.on('end', () => {
+      calls++;
+      const content = JSON.stringify({ groups: names.map((n) => ({ name: n, description: `${n} 的分类描述` })) });
+      res.writeHead(200, { 'Content-Type': 'application/json' });
+      res.end(JSON.stringify({ choices: [{ message: { content } }] }));
+    });
+  });
+  await new Promise((r) => server.listen(0, '127.0.0.1', r));
+  try {
+    const port = server.address().port;
+    const db = { games: {}, groups: [], groupProfiles: {}, metaCache: {}, ignoredGames: {} };
+    for (let i = 0; i < 9; i++) {
+      const appid = i + 1;
+      db.games[String(appid)] = { name: `Game ${appid}`, playtime: 10 };
+      db.groups.push({ name: names[i], appids: [appid] });
+      db.metaCache[String(appid)] = { genres: ['动作'], tags: ['Roguelike'], fetchedAt: Date.now() };
+    }
+    delete db.metaCache['1']; // 有一款资料缺失，但本轮额度为 0
+    const config = {
+      engine: 'llm',
+      ignoreCollections: [],
+      llm: { baseUrl: `http://127.0.0.1:${port}/v1`, model: 'mock', apiKey: 'sk-x', temperature: 0.2 },
+    };
+    let meta = null;
+    const msg = await describeGroupsJob(
+      { update() {}, signal: { aborted: false } },
+      { db, config, persist: false, metaBudget: 0, onMeta: (m) => (meta = m) },
+    );
+    assert.equal(calls, 2, '9 个分组应按每批 8 个分两次请求');
+    assert.match(msg, /已生成 9 个分组的分类描述/);
+    assert.equal(Object.keys(db.groupProfiles).length, 9);
+    assert.deepEqual(meta, { used: 0, truncated: true }, '额度为 0 且存在缺失资料时应回报截断、不发起抓取');
   } finally {
     server.close();
   }

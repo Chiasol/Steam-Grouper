@@ -205,7 +205,7 @@ test('按规则重置写入：记录逐款改动与本地快照，「只撤销�
   assert.deepEqual(db.suggestedOnce, Object.fromEntries(['1', '2', '3', '4'].map((id) => [id, entry.at])));
   assert.equal(db.groupProfiles.Action.descSource, 'regroup');
   assert.equal(db.groupProfiles.G1, undefined);
-  // 快照保留重置前的建议、首次审视与描述
+  // 快照保留重置前的建议、待确认与描述
   assert.equal(entry.localUndo.suggestions['1'].group, 'G2');
   assert.equal(entry.localUndo.suggestions['4'].group, 'G2');
   assert.deepEqual(entry.localUndo.suggestedOnce, {});
@@ -221,7 +221,6 @@ test('按规则重置写入：记录逐款改动与本地快照，「只撤销�
   const bk = st.backups.find((b) => b.id === entry.backupId);
   assert.equal(bk.undoApplyId, entry.id);
   assert.equal(bk.undoApplyKind, 'regroup');
-  assert.ok(st.estimate.scan && st.estimate.regroup);
 
   // 撤销这次重置：分组回到 G1/G2，方案新建的 Action/Puzzle 空组被删除
   const r = await undoMod.undoApply({ applyId: entry.id });
@@ -231,7 +230,7 @@ test('按规则重置写入：记录逐款改动与本地快照，「只撤销�
   assert.equal(r.state.applies.find((a) => a.id === entry.id).canUndo, false);
   assert.equal(r.state.applies.find((a) => a.id === entry.id).undone.undoId, r.summary.undoId);
 
-  // 本地记录还原：旧建议回到待办、首次审视与描述恢复
+  // 本地记录还原：旧建议回到待办、待确认与描述恢复
   const restored = storeMod.loadDb();
   assert.equal(restored.suggestions['1'].group, 'G2');
   assert.equal(restored.suggestions['4'].group, 'G2');

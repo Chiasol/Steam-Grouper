@@ -24,7 +24,6 @@ function publicJob(job) {
     startedAt: new Date(job.startedAt).toISOString(),
     canCancel: !job.done,
     cancelled: !!job.cancelled,
-    estimate: job.estimate || null,
   };
 }
 
@@ -48,7 +47,7 @@ function cancelError() {
  * - ifBusy='reject'（总览分析用）：已有任务在跑时抛 JOB_BUSY。
  * work(job) 可返回结束时给用户看的提示文字；任务支持取消（job.signal / job.throwIfCancelled()）。
  */
-export function runJob(kind, work, { ifBusy = 'reuse', estimate = null } = {}) {
+export function runJob(kind, work, { ifBusy = 'reuse' } = {}) {
   if (active && !active.done) {
     if (ifBusy === 'reuse') return { jobId: active.id, running: true };
     throw new UserError('有任务正在进行，请等它完成后再试。', 'JOB_BUSY');
@@ -65,7 +64,6 @@ export function runJob(kind, work, { ifBusy = 'reuse', estimate = null } = {}) {
     error: null,
     code: null,
     state: null,
-    estimate: estimate || null,
     startedAt: Date.now(),
     controller,
     signal: controller.signal,

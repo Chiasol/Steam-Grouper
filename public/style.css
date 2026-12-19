@@ -104,7 +104,7 @@ code { background: #eef1f5; padding: 1px 5px; border-radius: 4px; font-size: 12.
 .banner b { font-weight: 650; }
 
 /* ---------- stats ---------- */
-.stats { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 12px; margin-bottom: 18px; }
+.stats { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 12px; margin-bottom: 18px; }
 .stat {
   background: var(--card); border: 1px solid var(--line); border-radius: var(--radius);
   padding: 14px 16px; box-shadow: var(--shadow);
@@ -479,19 +479,26 @@ textarea.code { font-family: ui-monospace, SFMono-Regular, Consolas, monospace; 
   .auto-grid { grid-template-columns: 1fr; }
 }
 
-/* ---------- 任务取消 / 调用量估算 / 多选采用 ---------- */
+/* ---------- 任务取消 / 多选采用 / 分组下拉 ---------- */
 .scanbar-right { display: inline-flex; align-items: center; gap: 10px; }
 .scanbar-right .btn { padding: 2px 10px; font-size: 12px; }
-.est-note { margin: 0; max-width: 440px; text-align: right; line-height: 1.5; }
 .pick-wrap {
   display: inline-flex; align-items: center; gap: 4px; margin-left: auto; padding-left: 4px;
   font-size: 12px; color: var(--text-2); cursor: pointer; user-select: none; white-space: nowrap;
 }
 .pick-wrap input { accent-color: var(--primary); cursor: pointer; margin: 0; }
-.card.picked { border-color: var(--primary); box-shadow: 0 0 0 2px rgba(37, 99, 235, .14), var(--shadow); }
-@media (max-width: 860px) {
-  .est-note { text-align: left; max-width: none; }
+.group-menu {
+  position: fixed; z-index: 80; min-width: 140px; max-height: 232px; overflow-y: auto;
+  background: #fff; border: 1px solid #cbd5e1; border-radius: 8px; box-shadow: var(--shadow);
+  padding: 4px;
 }
+.group-menu .group-option {
+  display: block; width: 100%; text-align: left; border: 0; background: transparent;
+  font: inherit; font-size: 13px; color: var(--text); padding: 6px 8px; border-radius: 6px;
+  cursor: pointer; white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+}
+.group-menu .group-option:hover, .group-menu .group-option.active { background: var(--primary-soft); color: var(--primary); }
+.card.picked { border-color: var(--primary); box-shadow: 0 0 0 2px rgba(37, 99, 235, .14), var(--shadow); }
 @media (max-width: 680px) {
   .pending-head .panel-actions { flex-wrap: wrap; }
   .scanbar-right { gap: 6px; }

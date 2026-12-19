@@ -103,11 +103,6 @@ export function fmtTime(iso) {
   if (Number.isNaN(d.getTime())) return String(iso);
   return d.toLocaleString('zh-CN', { month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit' });
 }
-export function fmtTokens(n) {
-  const v = Number(n) || 0;
-  if (v <= 0) return '0';
-  return v.toLocaleString('zh-CN');
-}
 export function confLabel(c) {
   return c === 'high' ? '把握大' : c === 'medium' ? '把握中等' : '把握低';
 }

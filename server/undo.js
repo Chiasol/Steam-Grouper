@@ -296,7 +296,7 @@ export async function undoApply({ applyId = '', backupId = '' } = {}) {
     db.collectionsUserId = steamId64ToAccountId(config.steamId64) || db.collectionsUserId || '';
   }
 
-  // 本地记录：那次归档掉的建议回到待办；按规则重置则还原重置前的建议 / 首次审视 / 描述快照
+  // 本地记录：那次归档掉的建议回到待办；按规则重置则还原重置前的建议 / 待确认 / 描述快照
   if (!db.suggestions) db.suggestions = {};
   if (!db.suggestedOnce) db.suggestedOnce = {};
   const now = nowIso();
@@ -344,7 +344,7 @@ export async function undoApply({ applyId = '', backupId = '' } = {}) {
     } else {
       parts.push('已撤销这次按规则重置：Steam 分组无需改动');
     }
-    if (regroupSnapshot) parts.push('本地建议、首次审视记录与分组描述已还原');
+    if (regroupSnapshot) parts.push('本地建议、待确认记录与分组描述已还原');
     if (skipped.length) {
       parts.push(`${skipped.length} 款因之后的操作已改动而跳过：${skipped.map((s) => s.name || `#${s.appid}`).join('、')}`);
     }

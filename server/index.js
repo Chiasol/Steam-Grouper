@@ -13,7 +13,6 @@ import { callLLM } from './engine.js';
 import { startScan, resuggestAppid, ackAppid, ignoreAppid, unignoreAppid } from './scan.js';
 import { getJob, cancelJob } from './jobs.js';
 import { sanitizeConfigForExport, importConfigFromFile } from './config-io.js';
-import { estimateRegroup } from './estimate.js';
 import { startDescribeGroups, startAnalyzeGroup } from './overview.js';
 import { configureProxy, getProxyInfo } from './net.js';
 import { applySuggestions } from './apply.js';
@@ -151,8 +150,7 @@ async function handleApi(req, res, url) {
 
   if (route === 'POST /api/scan') {
     const body = await readJson(req);
-    const scanEst = buildState().estimate.scan;
-    const r = startScan(!!body.force, body.force ? scanEst.force : scanEst);
+    const r = startScan(!!body.force);
     return sendJson(res, 200, { ok: true, ...r });
   }
 
@@ -323,14 +321,7 @@ async function handleApi(req, res, url) {
   if (route === 'POST /api/regroup/plan') {
     const body = await readJson(req);
     try {
-      const st = buildState();
-      const rules = String(body && body.rules != null ? body.rules : '');
-      const est = estimateRegroup({
-        config: st.config,
-        gameCount: st.stats.owned + st.stats.family,
-        rules,
-      });
-      const r = startRegroupPlan(body, buildState, est);
+      const r = startRegroupPlan(body, buildState);
       return sendJson(res, 200, { ok: true, ...r });
     } catch (e) {
       return sendError(res, e);
@@ -501,7 +492,7 @@ function listen(port, attempt = 0) {
   server.listen(port, HOST, () => {
     const url = `http://${HOST}:${port}`;
     console.log('');
-    console.log('  Steam 分组助手 已启动');
+    console.log('  Steam 分组 AI 助手 已启动');
     console.log(`  请在浏览器打开：${url}`);
     console.log('  使用方式：先在设置里填好 SteamID64 与 API Key；每次扫描前请完全退出 Steam。');
     console.log('  按 Ctrl+C 可停止本程序；后台启动时点页面右上角「退出程序」即可停止。');
@@ -530,5 +521,5 @@ async function initNetwork() {
   }
 }
 
-await initNetwork();
-listen(BASE_PORT);
+// 初始化网络代理后再开始监听（不用顶层 await，便于打单文件包）
+initNetwork().then(() => listen(BASE_PORT));

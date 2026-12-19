@@ -170,7 +170,7 @@ async function pollJob(id, kind = 'scan') {
     }
     setScanUI(false);
     if (kind === 'scan' && S) {
-      toast(`扫描完成：${S.stats.newCount} 款新游戏待分组，${S.stats.groupedPending} 款待首次审视`);
+      toast(`扫描完成：${S.stats.newCount} 款未分组，${S.stats.groupedPending} 款已分组待确认`);
       if (S.stats.newCount + S.stats.groupedPending > 0) showTab('pending');
     } else {
       toast(job.message || '完成');
@@ -262,7 +262,7 @@ export async function ackItem(appid) {
       setS(r.state);
       renderAll();
     }
-    toast('已标为看过，这款游戏之后不再出现在「首次审视」里');
+    toast('已归档，不再出现在「待确认」里');
   } catch (e) {
     toast(e.message, true);
   }
@@ -343,7 +343,7 @@ export async function applyAll(scope, btn) {
     return;
   }
   const items = scope === 'new' ? S.pendingNew : S.pendingGrouped;
-  const label = scope === 'new' ? '新游戏' : '首次审视';
+  const label = scope === 'new' ? '未分组' : '已分组 · 待确认';
   if (!items.length) {
     toast(`「${label}」里没有待处理的游戏`);
     return;
@@ -371,7 +371,7 @@ export async function applyAll(scope, btn) {
   let ok;
   if (scope === 'new') {
     ok = confirm(
-      `确认把「新游戏」里 ${ready.length} 条已有建议写入 Steam？\n\n` +
+      `确认把「未分组」里 ${ready.length} 条已有建议写入 Steam？\n\n` +
         `${newLine}` +
         `写入前会自动备份原分组；请先完全退出 Steam。\n还没有生成建议的游戏会留在列表里。`,
     );
@@ -379,7 +379,7 @@ export async function applyAll(scope, btn) {
     const moves = ready.filter((it) => !(it.currentGroups || []).includes(targetOf(it))).length;
     const keeps = ready.length - moves;
     ok = confirm(
-      `确认采用「首次审视」里 ${ready.length} 条已有建议？\n\n` +
+      `确认采用「已分组 · 待确认」里 ${ready.length} 条已有建议？\n\n` +
         `• ${moves} 款会换组并写入 Steam${newNames.length ? `（新建分组：${newNames.join('、')}）` : ''}\n` +
         `• ${keeps} 款保留当前分组：只归档，不改 Steam\n` +
         `写入前会自动备份原分组；请先完全退出 Steam。`,
@@ -399,7 +399,7 @@ export async function applyPicked(mode, btn) {
     return;
   }
   const items = mode === 'new' ? S.pendingNew : S.pendingGrouped;
-  const label = mode === 'new' ? '新游戏' : '首次审视';
+  const label = mode === 'new' ? '未分组' : '已分组 · 待确认';
   const picked = items.filter((it) => ui.picked.has(mode + ':' + it.appid));
   if (!picked.length) {
     toast(`先在「${label}」里勾选要采用的游戏`);
@@ -426,7 +426,7 @@ export async function applyPicked(mode, btn) {
   const skipped = picked.length - ready.length;
   let detail = '';
   if (mode === 'new') {
-    detail = `• ${ready.length} 款新游戏加入建议分组并写入 Steam\n`;
+    detail = `• ${ready.length} 款未分组游戏加入建议分组并写入 Steam\n`;
   } else {
     const moves = ready.filter((it) => !(it.currentGroups || []).includes(targetOf(it))).length;
     detail =
@@ -455,13 +455,13 @@ export async function archiveAllKeeps(btn) {
     (it) => it.suggestion && it.suggestion.group && (it.currentGroups || []).includes(it.suggestion.group),
   );
   if (!keeps.length) {
-    toast('「首次审视」里没有建议「保留当前分组」的游戏');
+    toast('「已分组 · 待确认」里没有建议「保留当前分组」的游戏');
     return;
   }
   const ok = confirm(
     `只归档 ${keeps.length} 条「保留当前分组」建议？\n\n` +
       `• 只归档这些建议，不改 Steam，也不处理建议换组 / 新分组的游戏\n` +
-      `• 归档后这些游戏不再出现在「首次审视」里\n` +
+      `• 归档后这些游戏不再出现在「待确认」里\n` +
       `• 之后可在「记录与备份」页只撤销这次归档`,
   );
   if (!ok) return;
@@ -619,7 +619,7 @@ export async function undoApply(applyId, btn) {
       ? `只撤销这一次「按规则重置」？\n\n` +
           `撤销${when ? ` ${when} ` : '这次'}的按规则重置${what}：\n` +
           `• 分组恢复为这次重置写入前的状态；之后的其他采用 / 撤销 / 恢复如已发生则不能只撤销这一次\n` +
-          `• 重置前的建议、首次审视与分类描述记录一并还原，可重新决定\n` +
+          `• 重置前的建议、待确认记录与分类描述记录一并还原，可重新决定\n` +
           `• 请先完全退出 Steam；撤销前会自动备份当前分组`
       : `只撤销这一次采用？\n\n` +
           `撤销${when ? ` ${when} ` : '这次'}的采用写入${what}：\n` +
@@ -832,14 +832,14 @@ export async function importSettingsFile(file) {
 export async function quitApp() {
   if (
     !confirm(
-      '退出 Steam 分组助手？\n\n退出后后台服务会停止，本页面不能再操作；下次右键工具目录里的「launcher.ps1」→「使用 PowerShell 运行」即可重新打开。',
+      '退出 Steam 分组 AI 助手？\n\n退出后后台服务会停止，本页面不能再操作；下次右键工具目录里的「launcher.ps1」→「使用 PowerShell 运行」即可重新打开。',
     )
   )
     return;
   try {
     await api('/api/shutdown', {});
     document.body.innerHTML =
-      '<div class="bye-card"><h1>Steam 分组助手已退出</h1><p>后台服务已经停止，可以关闭这个页面了。</p><p>下次右键工具目录里的「launcher.ps1」→「使用 PowerShell 运行」即可重新打开；如果页面上有没来得及保存的设置修改，需要重新打开后再改。</p></div>';
+      '<div class="bye-card"><h1>Steam 分组 AI 助手已退出</h1><p>后台服务已经停止，可以关闭这个页面了。</p><p>下次右键工具目录里的「launcher.ps1」→「使用 PowerShell 运行」即可重新打开；如果页面上有没来得及保存的设置修改，需要重新打开后再改。</p></div>';
   } catch (e) {
     toast(e.message, true);
   }
@@ -850,7 +850,7 @@ export async function doReset(scope) {
     const r = await api('/api/reset', { scope });
     setS(r.state);
     renderAll();
-    toast(scope === 'grouped' ? '已清除「首次审视」记录' : '已清空全部建议与历史');
+    toast(scope === 'grouped' ? '已清除「待确认」记录' : '已清空全部建议与历史');
   } catch (e) {
     toast(e.message, true);
   }

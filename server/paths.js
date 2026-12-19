@@ -4,9 +4,10 @@ import path from 'node:path';
 import { execFileSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 
-const __dirname = path.dirname(fileURLToPath(import.meta.url));
+// 单文件（SEA）运行时由入口注入 SG_APP_ROOT；普通运行按源码位置计算
+const here = typeof __dirname === 'string' ? __dirname : path.dirname(fileURLToPath(import.meta.url));
 
-export const APP_ROOT = path.resolve(__dirname, '..');
+export const APP_ROOT = process.env.SG_APP_ROOT ? path.resolve(process.env.SG_APP_ROOT) : path.resolve(here, '..');
 export const PUBLIC_DIR = path.join(APP_ROOT, 'public');
 export const DATA_DIR = process.env.SG_DATA_DIR
   ? path.resolve(process.env.SG_DATA_DIR)

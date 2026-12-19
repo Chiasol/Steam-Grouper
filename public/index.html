@@ -3,7 +3,7 @@
 <head>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Steam 分组助手</title>
+<title>Steam 分组 AI 助手</title>
 <link rel="stylesheet" href="/style.css">
 </head>
 <body>
@@ -11,14 +11,14 @@
   <div class="brand">
     <div class="logo">SG</div>
     <div>
-      <h1>Steam 分组助手</h1>
-      <p class="sub">读取库存与分组 · 可预览后写入 Steam 分组（自动备份）</p>
+      <h1>Steam 分组 AI 助手</h1>
+      <p class="sub">读取库存与分组，AI 给出建议并写入 Steam</p>
     </div>
   </div>
   <div class="top-actions">
     <span id="steamPill" class="pill pill-idle">正在检查 Steam…</span>
-    <button id="btnQuitTop" class="btn btn-sm btn-ghost btn-quit" type="button" title="停止后台程序；下次右键工具目录里的「launcher.ps1」→「使用 PowerShell 运行」重新打开">退出程序</button>
-    <button id="btnScan" class="btn btn-primary">扫描并生成建议</button>
+    <button id="btnQuitTop" class="btn btn-sm btn-ghost btn-quit" type="button" title="停止本地程序">退出程序</button>
+    <button id="btnScan" class="btn btn-primary" title="扫描库存与分组，生成待处理建议，并补齐缺失的分组描述">扫描并生成建议</button>
   </div>
 </header>
 
@@ -27,7 +27,7 @@
     <span id="scanText">准备中…</span>
     <span class="scanbar-right">
       <span id="scanPct">0%</span>
-      <button id="btnCancelJob" class="btn btn-sm" type="button" hidden title="中止当前扫描 / 分析 / 生成方案任务（已完成的进度会保留）">取消任务</button>
+      <button id="btnCancelJob" class="btn btn-sm" type="button" hidden title="中止当前任务">取消任务</button>
     </span>
   </div>
   <div class="scanbar-track"><div id="scanFill" class="scanbar-fill"></div></div>
@@ -42,21 +42,17 @@
   <div id="warnBanner" class="banner" hidden></div>
 
   <section class="stats">
-    <button class="stat stat-accent stat-link" type="button" data-jump="pending-new" title="查看「待处理 → 未分组的新游戏」">
-      <span class="stat-num" id="statNew">–</span>
-      <span class="stat-label">新游戏 · 未分组（优先处理）</span>
-    </button>
-    <button class="stat stat-link" type="button" data-jump="pending-grouped" title="查看「待处理 → 已分组 · 首次审视」">
-      <span class="stat-num" id="statGrouped">–</span>
-      <span class="stat-label">已分组 · 首次审视（只提一次）</span>
+    <button class="stat stat-accent stat-link" type="button" data-jump="pending" title="未分组 + 已分组 · 待确认，点击查看">
+      <span class="stat-num" id="statPending">–</span>
+      <span class="stat-label">待处理</span>
     </button>
     <div class="stat">
       <span class="stat-num" id="statArchived">–</span>
-      <span class="stat-label">已归档（不再提示）</span>
+      <span class="stat-label">已归档</span>
     </div>
     <button class="stat stat-link" type="button" data-jump="overview" title="查看「分组总览」">
       <span class="stat-num" id="statOwned">–</span>
-      <span class="stat-label">库存游戏（含家庭库）/ 现有分组</span>
+      <span class="stat-label">库存游戏 / 现有分组</span>
     </button>
   </section>
 
@@ -68,16 +64,15 @@
     <button class="tab" data-tab="settings">设置</button>
   </nav>
 
-  <!-- 待处理（未分组新游戏 + 已分组首次审视合并在一页） -->
+  <!-- 待处理（未分组 + 已分组 · 待确认） -->
   <section id="panel-pending" class="panel">
     <div class="panel-head">
       <div>
         <h2>待处理游戏</h2>
-        <p class="hint">所有等你决定的游戏都在这一页，分两块：<b>未分组的新游戏</b>（不在任何分组里，每轮扫描都会出现直到被分组或忽略）和<b>已分组 · 首次审视</b>（已在分组里但从未被建议过，只提示一次，确认保留或换组后归档）。初次导入库存时，没有分组的游戏会落在第一块，已有 Steam 分组的游戏落在第二块；两块可以分别处理，不用切页面。<br>卡片上的建议分组可以直接改：改成现有分组名或新分组名后再点「采用」即可按你改的组写入；也可以勾选卡片左下角的「选择」，用每块右上角的「采用所选（N）」只处理挑出来的几款。写入前会自动备份，可在「记录与备份」页恢复或只撤销某一次写入。</p>
+        <p class="hint">自动分析总结现有分组规则，对各个游戏提出分组建议；如计划重构分组，请使用「自动分组」功能。</p>
       </div>
       <div class="panel-actions">
-        <span id="scanEstimate" class="field-hint est-note"></span>
-        <button id="btnForceScan" class="btn" type="button" title="重新扫描并忽略已有缓存，全部重新生成">全部重新生成</button>
+        <button id="btnForceScan" class="btn" type="button" title="忽略缓存，全部重新生成">全部重新生成</button>
       </div>
     </div>
     <div id="groupsSummary" class="groups-summary"></div>
@@ -85,12 +80,11 @@
     <div id="secNew" class="pending-block">
       <div class="pending-head">
         <div>
-          <h3>未分组的新游戏 <span class="chip" id="countNew">0</span></h3>
-          <p class="hint">不在任何分组里的游戏（含家庭共享库，带「家庭库」标签）。点卡片上的「采用并写入」即可自动新建分组 / 把游戏加进去，不用回 Steam 手动拖拽；也可以点右侧「全部采用并写入」。<br>Steam API 按账户的许可证列表返回游戏：已从库里移除、但许可证没有撤销的测试版 / 试玩版也会被返回，不想再看到的点卡片上的「忽略」，之后不再为它生成建议（可在「设置 → 已忽略的游戏」里恢复）。</p>
+          <h3>未分组 <span class="chip" id="countNew">0</span></h3>
         </div>
         <div class="panel-actions">
-          <button id="btnApplyPickedNew" class="btn" type="button" hidden title="只写入卡片左下角勾选的那些游戏（按卡片上改过的分组）">采用所选（0）</button>
-          <button id="btnApplyAllNew" class="btn" type="button" title="把「未分组的新游戏」里所有已有建议一次写入 Steam（自动新建分组并备份）">全部采用并写入</button>
+          <button id="btnApplyPickedNew" class="btn" type="button" hidden title="只写入勾选卡片的游戏">采用所选（0）</button>
+          <button id="btnApplyAllNew" class="btn" type="button" title="把本块所有建议写入 Steam">全部采用并写入</button>
         </div>
       </div>
       <div id="listNew" class="cards"></div>
@@ -99,13 +93,12 @@
     <div id="secGrouped" class="pending-block">
       <div class="pending-head">
         <div>
-          <h3>已分组 · 首次审视 <span class="chip" id="countGrouped">0</span></h3>
-          <p class="hint">已经在现有分组里、但从未被建议过的游戏，只提示一次：确认「保留当前分组」或改到更合适的组。当前分组不贴切时（例如只是临时堆放的杂项组），建议会给出最接近的现有分组或提议新分组，而不是默认保留。<br>「采用并移动」会写入 Steam（从原分组移出并加入目标组，新分组自动创建）；「采用（保留）」只归档、不改 Steam；「全部采用建议」一次处理本块所有已有建议；「仅归档保留项」只把建议保留当前分组的归档，不改 Steam 也不处理换组项。处理完归档后不再出现；不点的话会一直留在这里（不会重复生成或重复扣费）。</p>
+          <h3>已分组 · 待确认 <span class="chip" id="countGrouped">0</span></h3>
         </div>
         <div class="panel-actions">
-          <button id="btnApplyPickedGrouped" class="btn" type="button" hidden title="只处理卡片左下角勾选的那些游戏（保留的归档，换组的写入 Steam）">采用所选（0）</button>
-          <button id="btnArchiveAllKeeps" class="btn" type="button" title="只把建议「保留当前分组」的游戏归档，不改 Steam、不处理换组项">仅归档保留项</button>
-          <button id="btnApplyAllGrouped" class="btn" type="button" title="采用本块所有已有建议：保留的归档，换组的写入 Steam">全部采用建议</button>
+          <button id="btnApplyPickedGrouped" class="btn" type="button" hidden title="只处理勾选卡片的游戏">采用所选（0）</button>
+          <button id="btnArchiveAllKeeps" class="btn" type="button" title="只归档建议保留当前分组的游戏">仅归档保留项</button>
+          <button id="btnApplyAllGrouped" class="btn" type="button" title="保留的归档，换组的写入 Steam">全部采用建议</button>
         </div>
       </div>
       <div id="listGrouped" class="cards"></div>
@@ -118,10 +111,7 @@
     <div class="panel-head">
       <div>
         <h2>库存分组总览</h2>
-        <p class="hint">按分组列出库存里的全部游戏和分类描述。觉得某个组的描述与预期不符时，写下你的预期，让大模型给出组名建议，并重新判断该组下的游戏和未分组的新游戏应该怎么归类；结果可复制后回 Steam 手动调整，或到「自动分组」页按规则整体重置并重新分组。</p>
-      </div>
-      <div class="panel-actions">
-        <button id="btnDescribeAll" class="btn" type="button">生成缺少的分组描述</button>
+        <p class="hint">按分组查看游戏与分类描述（缺失描述随扫描补齐）；可输入预期让 AI 重新归类。</p>
       </div>
     </div>
     <div id="overviewList" class="overview-list"></div>
@@ -131,29 +121,28 @@
   <section id="panel-auto" class="panel" hidden>
     <div class="panel-head">
       <div>
-        <h2>自动分组（按你的规则重置并重新分组）</h2>
-        <p class="hint">写下你的分组规则，让大模型对整个库存重新分组：先在右侧预览方案，确认后一键写入 Steam。写入会<b>重置现有自定义分组</b>（换成方案里的分组，忽略名单里的 收藏夹/已隐藏 等保留不动），写入前自动备份原分组，可在「记录与备份」页恢复。写入前请先完全退出 Steam。</p>
+        <h2>自动分组（按规则重置并重新分组）</h2>
+        <p class="hint">按规则重置现有分组并重新分组：先预览，确认后写入；请先退出 Steam。</p>
       </div>
     </div>
     <div class="auto-grid">
       <section class="set-card auto-rules">
         <h3>1. 我的分组规则</h3>
-        <textarea id="regroupRules" rows="9" placeholder="例：按核心玩法/题材把全部游戏分成 8–12 组，每款游戏只进一个组；同一系列满 3 款可单独成组；Roguelite、Metroidvania 这类有明确玩法特征的单列；不设「其他/杂项」组，每款游戏都要落到最贴近的组；组名沿用现有分组的命名风格。"></textarea>
+        <textarea id="regroupRules" rows="9" placeholder="例：按核心玩法/题材把全部游戏分成 8–12 组，每款只进一个组；同一系列满 3 款可单独成组；Roguelite、Metroidvania 这类玩法特征明确的单列；不设「其他/杂项」组，每款都要落到最贴近的组；组名沿用现有命名风格。"></textarea>
         <div class="field-row wrap">
-          <button id="btnSaveRules" class="btn btn-sm" type="button" title="保存规则（生成方案时也会自动保存）">保存规则</button>
+          <button id="btnSaveRules" class="btn btn-sm" type="button" title="生成方案时也会自动保存">保存规则</button>
           <button id="btnExampleRules" class="btn btn-sm" type="button">填入示例</button>
           <button id="btnRegroupPlan" class="btn btn-primary" type="button">生成分组方案</button>
           <span id="rulesStatus" class="field-hint"></span>
         </div>
-        <p id="regroupEstimate" class="field-hint est-note"></p>
         <details class="help">
           <summary>规则怎么写？生成方案会怎么执行？</summary>
           <ul>
-            <li><b>规则负责分组语义</b>：写清按什么分（玩法 / 题材 / 模式 / 系列）、粒度（大概几组）、必须单列或合并的主题、不想要的分组（例如不设「其他 / 杂项」）。</li>
-            <li><b>命名沿用现有规律</b>：除非规则里明确点名组名，新组名会自动沿用你现有分组的语言、大小写、词数与连接符风格（读取自上一次扫描的现有分组）。</li>
-            <li><b>执行方式</b>：大模型先设计整套分组，再把全部未忽略的游戏逐批分进某一组（<b>每款游戏只进一个组</b>）；确实归不进去的会尝试补充分组，最后仍无法判断的会归入最接近的组并提示核对。</li>
-            <li><b>需要大模型引擎</b>：请到「设置」把建议引擎切到「大模型」并填好接口；规则只是文字，不会上传到别处（只随请求发给你配置的大模型）。</li>
-            <li><b>写入是整组替换</b>：会删除方案里没有的旧自定义分组（用墓碑标记，Steam 同步后消失），所有游戏重新挂到方案分组；原文件会先备份到 <code>data/backups/</code>，可在「记录与备份」页恢复。</li>
+            <li><b>规则</b>：写清按什么分（玩法 / 题材 / 系列）、分几组、哪些主题单列或合并、不要哪些组。</li>
+            <li><b>命名</b>：未指定组名时沿用现有分组的语言与命名风格。</li>
+            <li><b>执行</b>：先设计整套分组，再逐批归类，每款只进一组。</li>
+            <li><b>引擎</b>：需切换为「大模型」引擎；规则文字会随请求发送给该模型。</li>
+            <li><b>写入</b>：整组替换，方案外的旧自定义分组会被删除；原分组先备份到 <code>data/backups/</code>。</li>
           </ul>
         </details>
       </section>
@@ -169,23 +158,23 @@
     <div class="panel-head">
       <div>
         <h2>记录与备份</h2>
-        <p class="hint">每次写入 Steam（采用建议 / 按规则重置 / 恢复备份）前都会自动备份原分组，可在这里只撤销某一次「采用建议」，或整体回退到任意一份备份；下方是每次扫描的历史记录。</p>
+        <p class="hint">每次写入前自动备份，可单次撤销或整体回退；操作前请先退出 Steam。</p>
       </div>
     </div>
     <section class="set-card record-card">
       <h3>写入备份与恢复</h3>
-      <p class="field-hint">备份保存在本机 <code>data/backups/</code>（最多保留最近 12 份）。<br><b>只撤销这次</b>（每次「采用建议」写入对应一份备份）：只把那次写入的游戏移回写入前的分组，之后的其他采用 / 撤销保持不动，对应建议回到待办；那次新建、撤销后空掉的分组会一并删除；撤销前同样会自动备份。<br><b>整体回退</b>：把 Steam 分组恢复为那份备份的完整状态，<b>此后的所有改动（包括之后的其他采用、撤销、重置）会一起回退</b>，本地建议按回退后的分组重置。两种操作都请先完全退出 Steam。</p>
+      <p class="field-hint">备份保存在 <code>data/backups/</code>（最多 12 份）。</p>
       <div id="backupList"></div>
       <div id="applyHistory"></div>
     </section>
     <section class="set-card record-card">
       <h3>扫描历史</h3>
-      <p class="field-hint">每次扫描的记录（最多保留 30 条）。</p>
+      <p class="field-hint">每次扫描一条，最多 30 条。</p>
       <div class="table-wrap">
         <table class="table">
           <thead>
             <tr>
-              <th>时间</th><th>引擎</th><th>库存</th><th>家庭库</th><th>新游戏</th><th>首次审视（本轮 / 顺延）</th><th>生成 / 复用 / 失败</th><th>资料抓取</th><th>备注</th>
+              <th>时间</th><th>引擎</th><th>库存</th><th>家庭库</th><th>未分组</th><th>待确认（本轮 / 顺延）</th><th>生成 / 复用 / 失败</th><th>资料抓取</th><th>备注</th>
             </tr>
           </thead>
           <tbody id="historyBody"></tbody>
@@ -199,7 +188,7 @@
     <div class="panel-head">
       <div>
         <h2>设置</h2>
-        <p class="hint">所有设置只保存在本机的 <code>steam-grouper/data/config.json</code>，不会上传。</p>
+        <p class="hint">仅保存在本机 <code>data/config.json</code>。</p>
       </div>
       <div class="panel-actions">
         <span id="saveState" class="field-hint save-state"></span>
@@ -221,7 +210,7 @@
         </label>
         <label class="field">
           <span>网络代理（可选）</span>
-          <input id="networkProxy" type="text" placeholder="留空自动跟随系统代理；direct 强制直连；或 http://127.0.0.1:7897" autocomplete="off">
+          <input id="networkProxy" type="text" placeholder="留空跟随系统代理；direct 强制直连" autocomplete="off">
         </label>
         <p class="field-hint" id="networkInfo"></p>
         <div class="field-row">
@@ -229,20 +218,19 @@
           <span id="steamTestResult" class="test-result"></span>
         </div>
         <details class="help">
-          <summary>怎么拿到这两样？库存读不到怎么办？</summary>
+          <summary>怎么拿到这两项？读不到库存怎么办？</summary>
           <ol>
-            <li><b>API Key</b>：打开 <a href="https://steamcommunity.com/dev/apikey" target="_blank" rel="noreferrer">steamcommunity.com/dev/apikey</a>，登录后域名随便填（如 <code>localhost</code>）即可申请。</li>
-            <li><b>SteamID64</b>：打开 Steam 客户端 → 右上角头像 →「账户明细」，或直接看个人资料页地址；也可以到 <a href="https://steamid.io" target="_blank" rel="noreferrer">steamid.io</a> 查询。它是 17 位数字。</li>
-            <li><b>隐私必须公开</b>：Steam → 隐私设置 →「游戏详情」设为「公开」，并取消勾选「即使用户可以查看我的游戏详情，也始终将总游戏时间设为私密」，否则 API 只会返回 0 款游戏。</li>
-            <li>网页里能看到的游戏，和 API 返回的（只含你拥有的）可能略有出入；家庭共享来的游戏不在库存里。</li>
-            <li><b>连接 Steam API 经常超时</b>：国内直连 Steam 接口不稳定。程序默认自动使用 Windows 系统代理（开着代理软件就会走代理），失败时自动重试；也可以在上面「网络代理」手动填写代理地址（如 <code>http://127.0.0.1:7897</code>）或填 <code>direct</code> 强制直连，保存后立即生效。</li>
+            <li><b>API Key</b>：在 <a href="https://steamcommunity.com/dev/apikey" target="_blank" rel="noreferrer">steamcommunity.com/dev/apikey</a> 申请，域名随意。</li>
+            <li><b>SteamID64</b>：Steam「账户明细」或个人资料页地址栏里的 17 位数字。</li>
+            <li><b>隐私</b>：「游戏详情」设为公开，并取消勾选「始终将总游戏时间设为私密」，否则只会返回 0 款游戏。</li>
+            <li><b>超时</b>：国内直连不稳定，默认跟随系统代理并重试；也可填入代理地址或 <code>direct</code>。</li>
           </ol>
         </details>
         <details class="help">
           <summary>高级：读取哪个本地账户的分组？</summary>
-          <p>一般留空即可：新版 Steam 客户端会把当前账户的分组存在 <code>Steam\userdata\账户ID\config\cloudstorage</code>，程序会按你填的 SteamID64 自动找到对应账户。只有旧版客户端才需要读 htmlcache，此时自动选用分组最多的账户，也可在下面手工指定 LevelDB 里的 UID。</p>
+          <p>一般留空，程序会按 SteamID64 自动匹配新版 Steam 的账户目录；仅旧版客户端需要手动指定。</p>
           <label class="field">
-            <span>本地账户 UID（可留空，仅旧版 LevelDB 需要）</span>
+            <span>本地账户 UID（可留空）</span>
             <input id="leveldbUser" type="text" placeholder="例如 1070096371" autocomplete="off">
           </label>
         </details>
@@ -269,7 +257,7 @@
             </select>
           </label>
           <label class="field">
-            <span>接口地址 Base URL（OpenAI 兼容格式）</span>
+            <span>接口地址 Base URL（OpenAI 兼容）</span>
             <input id="llmBaseUrl" type="text" placeholder="https://api.deepseek.com/v1" autocomplete="off">
           </label>
           <label class="field">
@@ -285,17 +273,17 @@
             <span id="llmTestResult" class="test-result"></span>
           </div>
           <label class="field">
-            <span>额外要求（可选，会附在每次请求末尾）</span>
+            <span>额外要求（可选，附在每次请求末尾）</span>
             <textarea id="llmExtraRules" rows="2" placeholder="例如：买来送朋友的游戏放到「联机」组；我不玩恐怖游戏，恐怖的单独放一组。"></textarea>
           </label>
           <details class="help">
-            <summary>高级：自定义提示词（改坏了可点「恢复默认」）</summary>
+            <summary>高级：自定义提示词</summary>
             <label class="field">
               <span>系统提示词</span>
               <textarea id="llmSystemPrompt" rows="10"></textarea>
             </label>
             <label class="field">
-              <span>用户提示词模板（必须保留 <code>{{groups}}</code> 和 <code>{{games}}</code> 两个占位符）</span>
+              <span>用户提示词模板（需保留 <code>{{groups}}</code> 与 <code>{{games}}</code>）</span>
               <textarea id="llmUserTemplate" rows="6"></textarea>
             </label>
             <button id="btnRestorePrompts" class="btn btn-sm" type="button">恢复默认提示词</button>
@@ -307,7 +295,7 @@
             <span>相似度门槛（0–1，默认 0.10；越高越容易建议新分组）</span>
             <input id="rulesMinScore" type="number" min="0" max="1" step="0.01" value="0.1">
           </label>
-          <p class="field-hint">规则引擎用 Steam 商店的类型 + SteamSpy 标签，和你每个分组里时长最高的 6 款游戏比相似度；没有明显相似的组时，会按主要类型/标签提议新分组。不花钱，但效果不如大模型。</p>
+          <p class="field-hint">本地规则引擎：按商店类型与 SteamSpy 标签匹配，不联网、不花钱，效果弱于大模型。</p>
         </div>
       </div>
 
@@ -315,28 +303,28 @@
         <h3>3. 扫描与提示</h3>
         <div class="three-col">
           <label class="field">
-            <span>每轮「首次审视」上限</span>
+            <span>「待确认」上限（款/轮）</span>
             <input id="scanGrouped" type="number" min="0" max="500" step="1" value="20">
           </label>
           <label class="field">
-            <span>大模型每批游戏数</span>
+            <span>模型每批游戏数（款/批）</span>
             <input id="scanBatch" type="number" min="5" max="40" step="1" value="20">
           </label>
           <label class="field">
-            <span>每轮抓取资料上限</span>
+            <span>资料抓取上限（款/轮）</span>
             <input id="scanMeta" type="number" min="0" max="200" step="1" value="36">
           </label>
         </div>
-        <p class="field-hint">「首次审视」有上限是为了避免某次扫描一次冒出几百张卡片；本轮排不下的会顺延，并在「首次审视」页底部提示。新游戏不受此上限影响。</p>
+        <p class="field-hint">待确认：每轮最多让多少款已分组游戏进入「待确认」，超出顺延（未分组不限）；每批：一次发给大模型的游戏数；资料抓取：每轮最多补全多少款游戏的类型/标签。</p>
         <label class="field">
-          <span>忽略的分组名（逗号分隔；名字叫这些的分组不参与判断，也不算「已分组」）</span>
+          <span>忽略的分组名（逗号分隔）</span>
           <input id="ignoreCollections" type="text" placeholder="收藏夹, 已隐藏" autocomplete="off">
         </label>
       </div>
 
       <div class="set-card">
         <h3>4. 家庭共享库（可选）</h3>
-        <p class="field-hint">Steam Web API Key 只能读到你自己拥有的游戏，读不到家庭成员共享给你的游戏。填了下面的令牌后，扫描时会一并读取 Steam 家庭组共享库：未分组的家庭库游戏会出现在「新游戏」，已分组的会进入「分组总览」和「首次审视」，卡片上标「家庭库」。</p>
+        <p class="field-hint">填令牌后一并读取 Steam 家庭共享库。</p>
         <label class="field">
           <span>家庭库访问令牌 access_token</span>
           <input id="familyToken" type="password" placeholder="eyJ 开头的长串（来自 steamLoginSecure Cookie）" autocomplete="off">
@@ -347,39 +335,37 @@
         </div>
         <p class="field-hint" id="familyInfo"></p>
         <details class="help">
-          <summary>怎么拿到令牌？过期了怎么办？</summary>
+          <summary>怎么拿到令牌？</summary>
           <ol>
-            <li>用浏览器打开 <a href="https://store.steampowered.com" target="_blank" rel="noreferrer">store.steampowered.com</a>，登录与 Steam 客户端同一个账号。</li>
-            <li>按 F12 打开开发者工具 → <b>Application（应用）</b> → <b>Cookies</b> → <b>https://store.steampowered.com</b>。</li>
-            <li>找到名为 <code>steamLoginSecure</code> 的一行，值形如 <code>7656119…||eyJ…</code>；复制 <code>||</code> 后面以 <code>eyJ</code> 开头的整段，粘贴到上面。</li>
-            <li>令牌大约 24 小时过期。过期后扫描会沿用上次缓存的家庭库名单（页面顶部会提示）；回这里换一个新令牌，保存后再扫描即可刷新。</li>
+            <li>浏览器登录 <a href="https://store.steampowered.com" target="_blank" rel="noreferrer">store.steampowered.com</a>。</li>
+            <li>F12 → Application → Cookies → store.steampowered.com，复制 <code>steamLoginSecure</code> 里 <code>||</code> 后以 <code>eyJ</code> 开头的整段。</li>
+            <li>令牌约 24 小时过期，过期后换新令牌保存再扫描即可。</li>
           </ol>
         </details>
       </div>
 
       <div class="set-card">
         <h3>5. 已忽略的游戏（<span id="ignoredCount">0</span> 款）</h3>
-        <p class="field-hint">Steam API 返回的是账户许可证列表，已从库里移除但许可证未撤销的测试版 / 试玩版仍会出现；忽略后不再为它们生成建议，也不计入待分组和总览。点「取消忽略」可恢复。</p>
+        <p class="field-hint">忽略后不再生成建议，也不计入待处理与总览。</p>
         <div id="ignoredList" class="ignored-list"></div>
       </div>
 
       <div class="set-card">
         <h3>6. 重置本地数据</h3>
-        <p class="field-hint">记录保存在本机 <code>data/db.json</code>。「首次建议」记录决定了一款已分组的游戏是否还会被提示。重置只影响本地记录，不会改动 Steam 分组。</p>
+        <p class="field-hint">只影响本地记录，不改动 Steam 分组。</p>
         <div class="field-row wrap">
-          <button id="btnResetGrouped" class="btn btn-sm" type="button">清除「首次审视」记录</button>
-          <button id="btnResetAll" class="btn btn-sm btn-danger" type="button">清空全部建议与历史</button>
+          <button id="btnResetGrouped" class="btn btn-sm" type="button" title="清除「待确认」记录">清除「待确认」记录</button>
+          <button id="btnResetAll" class="btn btn-sm btn-danger" type="button" title="清空全部建议、描述与历史">清空全部建议与历史</button>
         </div>
-        <p class="field-hint">清除「首次审视」记录：所有已分组游戏会在后续扫描中重新被提示一次。清空全部：包括新游戏的已有建议也会重新生成。</p>
         <p class="field-hint" id="localInfo"></p>
       </div>
 
       <div class="set-card">
         <h3>7. 导出 / 导入设置</h3>
-        <p class="field-hint">换电脑或重装时用来迁移设置。导出文件<b>不包含</b> SteamID64、Steam API Key、大模型 API Key、家庭库令牌；导入时这些字段为空会保留当前已填的值，其余设置按文件覆盖；不会改动本地 Steam 分组与记录。导入后按需重新点「保存设置」之前请先核对一遍。</p>
+        <p class="field-hint">导出不含 SteamID64 与各类密钥；导入时留空的密钥保留当前值。</p>
         <div class="field-row wrap">
-          <button id="btnExportSettings" class="btn btn-sm" type="button" title="下载当前设置（已清空密钥与个人标识）">导出设置</button>
-          <button id="btnImportSettings" class="btn btn-sm" type="button" title="选择之前导出的设置文件，合并覆盖到当前设置">导入设置…</button>
+          <button id="btnExportSettings" class="btn btn-sm" type="button" title="下载当前设置（不含密钥）">导出设置</button>
+          <button id="btnImportSettings" class="btn btn-sm" type="button" title="选择导出的设置文件并覆盖">导入设置…</button>
           <input id="importFile" type="file" accept=".json,application/json" hidden>
         </div>
       </div>
@@ -387,16 +373,16 @@
   </section>
 </main>
 
-<datalist id="groupList"></datalist>
+<div id="groupMenu" class="group-menu" role="listbox" hidden></div>
 
 <div id="steamModal" class="modal" hidden>
   <div class="modal-card">
     <h2>需要先完全退出 Steam</h2>
-    <p>Steam 运行时，本地分组数据库正在被它占用，读出来的数据可能不完整。请按下面步骤操作：</p>
+    <p>Steam 正在占用本地分组数据，请先完全退出：</p>
     <ol>
-      <li>看屏幕右下角系统托盘（可能在 <code>^</code> 折叠区里），右键 Steam 图标 →「退出」；</li>
-      <li>等几秒，确认 Steam 窗口和托盘图标都消失了；</li>
-      <li>点下面「重新检查」，通过后会自动继续刚才的扫描。</li>
+      <li>托盘右键 Steam →「退出」（可能在 <code>^</code> 折叠区）；</li>
+      <li>等几秒，确认窗口与托盘图标都消失；</li>
+      <li>点「重新检查」，通过后自动继续。</li>
     </ol>
     <p class="modal-status"><span id="modalDot" class="dot dot-busy"></span><span id="modalStatusText">正在检测 Steam 状态…</span></p>
     <div class="modal-actions">

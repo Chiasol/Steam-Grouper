@@ -5,13 +5,13 @@ import { ensureMetas, metaIsFresh } from './metadata.js';
 import { generateSuggestions, metaOrderFor } from './suggest-runner.js';
 import { buildState } from './state.js';
 import { runJob, UserError } from './jobs.js';
-import { memberSig, analysisSig } from './overview.js';
+import { describeGroupsJob, memberSig, analysisSig } from './overview.js';
 import { loadFamilyForScan } from './family.js';
 import { ensureRemovedNames } from './appnames.js';
 
 export { UserError };
 
-export function startScan(force = false, estimate = null) {
+export function startScan(force = false) {
   return runJob(
     'scan',
     async (job) => {
@@ -19,7 +19,7 @@ export function startScan(force = false, estimate = null) {
       await performScan(job, { force: !!force });
       return '扫描完成';
     },
-    { ifBusy: 'reuse', estimate },
+    { ifBusy: 'reuse' },
   );
 }
 
@@ -189,8 +189,8 @@ async function performScan(job, { force }) {
       createdAt: now,
       source: 'generated',
     };
-    // 新游戏给过建议就记下来：之后它被分进任何组，都不会再出现在「首次审视」里。
-    // 已分组游戏的「首次审视」建议不在这里记：要留在页面上让你看到，点「已看过」才归档。
+    // 未分组游戏给过建议就记下来：之后它被分进任何组，都不会再出现在「待确认」里。
+    // 已分组游戏的「待确认」建议不在这里记：要留在页面上让你看到，点「归档」才归档。
     if (r.group && c.mode === 'new') db.suggestedOnce[String(c.appid)] = now;
     generated++;
   }
@@ -204,11 +204,11 @@ async function performScan(job, { force }) {
     delete db.suggestedOnce[k];
   }
 
+  // 先落盘本轮扫描结果（检查点）：随后生成分类描述期间若取消任务，已生成的建议不会丢失
   const notes = [...errors, ...(fam.notes || [])];
   if (failed > 0) notes.push(`${failed} 款游戏没有拿到建议（引擎未返回对应 appid），下次扫描会重试`);
   if (metaTruncated) notes.push(`本轮资料补全额度（${config.scan.metaPerRun}）已用完，剩余游戏下次扫描继续补全`);
-
-  db.runs.push({
+  const run = {
     id: crypto.randomUUID().slice(0, 8),
     at: now,
     engine: config.engine,
@@ -222,11 +222,48 @@ async function performScan(job, { force }) {
     failed,
     metaUsed,
     notes,
-  });
+  };
+  db.runs.push(run);
   db.runs = db.runs.slice(-40);
   db.lastScanAt = now;
   db.collectionsUserId = restored.chosenUid || '';
   db.collectionsSource = restored.source || '';
+  db.warnings = notes;
+  saveDb(db);
+
+  // 分类描述：随扫描补齐缺失或成员已变动的分组描述；复用本轮剩余的资料抓取额度，计入资料抓取数
+  job.throwIfCancelled();
+  let descMsg = '';
+  let descError = '';
+  let descMeta = { used: 0, truncated: false };
+  try {
+    descMsg = await describeGroupsJob(job, {
+      db,
+      config,
+      pct: (v) => 94 + Math.floor((v / 100) * 5),
+      signal: job.signal,
+      persist: false,
+      metaBudget: Math.max(0, Number(config.scan.metaPerRun) - metaUsed),
+      onMeta: (m) => {
+        descMeta = m || descMeta;
+      },
+    });
+  } catch (e) {
+    if (job.cancelled || job.signal.aborted || (e && (e.code === 'CANCELLED' || e.name === 'AbortError'))) throw e;
+    descError = e && e.message ? e.message : String(e);
+  }
+  job.throwIfCancelled();
+
+  if (descMeta.used > 0) {
+    metaUsed += descMeta.used;
+    run.metaUsed = metaUsed;
+  }
+  if (descMeta.truncated && !metaTruncated) {
+    metaTruncated = true;
+    notes.push(`本轮资料补全额度（${config.scan.metaPerRun}）已用完，剩余游戏下次扫描继续补全`);
+  }
+  if (descError) notes.push(`分组分类描述生成失败：${descError}`);
+  else if (descMsg && !descMsg.includes('都是最新')) notes.push(descMsg);
   db.warnings = notes;
 
   saveDb(db);
@@ -308,7 +345,7 @@ export async function resuggestAppid(appidRaw) {
   return buildState();
 }
 
-/** 「首次审视」里点「已看过」：把该游戏归档，之后不再出现在首次审视列表 */
+/** 「待确认」里点「归档」：把该游戏归档，之后不再出现在待确认列表 */
 export function ackAppid(appidRaw) {
   const appid = Number(appidRaw);
   if (!Number.isFinite(appid) || appid <= 0) throw new UserError('appid 不正确');
@@ -321,7 +358,7 @@ export function ackAppid(appidRaw) {
 
 /**
  * 忽略一款游戏：Steam Web API 仍会返回许可证没撤销的测试版/试玩版/已从库里移除的游戏，
- * 忽略后它不再出现在「新游戏」「首次审视」「分组总览」里，也不会再生成建议；可在设置里取消忽略。
+ * 忽略后它不再出现在「未分组」「待确认」「分组总览」里，也不会再生成建议；可在设置里取消忽略。
  */
 export function ignoreAppid(appidRaw) {
   const appid = Number(appidRaw);

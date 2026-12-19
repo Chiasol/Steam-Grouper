@@ -18,23 +18,51 @@ jobs:
         with:
           node-version: 22
           cache: npm
-      # 便携包带上生产依赖，解压后首次启动不用联网安装（仍需本机有 Node.js 22+）
-      - run: npm ci --omit=dev
-      - name: 打包
+      - run: npm ci
+      - run: npm test
+      - name: 打包便携包（内置 Node.js 运行时）
         shell: pwsh
         run: |
+          $ErrorActionPreference = 'Stop'
           $stage = "stage/steam-grouper"
           New-Item -ItemType Directory -Force -Path $stage | Out-Null
-          Copy-Item server,public,docs,launcher.ps1,start.bat,README.md,package.json,package-lock.json,node_modules -Destination $stage -Recurse
-          Compress-Archive -Path $stage -DestinationPath steam-grouper-portable.zip -Force
+          Copy-Item server,public,launcher.ps1,start.bat,README.md,package.json,package-lock.json,node_modules -Destination $stage -Recurse
+          # 便携包只面向 Windows x64，去掉其它平台的原生预编译文件
+          Get-ChildItem (Join-Path $stage 'node_modules/classic-level/prebuilds') -Directory |
+            Where-Object { $_.Name -ne 'win32-x64' } | Remove-Item -Recurse -Force
+
+          # 下载与构建环境同版本的 Node 官方 win-x64 运行时，放入包内 runtime/
+          $nodeVer = (node -p "process.version")   # 例如 v22.23.4
+          $nodeZip = "node-$nodeVer-win-x64.zip"
+          Invoke-WebRequest -Uri "https://nodejs.org/dist/$nodeVer/$nodeZip" -OutFile $nodeZip
+          Expand-Archive -Path $nodeZip -DestinationPath node-runtime -Force
+          $runtimeDir = Join-Path $stage 'runtime'
+          New-Item -ItemType Directory -Force -Path $runtimeDir | Out-Null
+          $src = "node-runtime/node-$nodeVer-win-x64"
+          Copy-Item (Join-Path $src 'node.exe') $runtimeDir
+          Copy-Item (Join-Path $src 'LICENSE') $runtimeDir
+          $bundledVer = (& (Join-Path $runtimeDir 'node.exe') -v | Out-String).Trim()
+          if ($bundledVer -ne $nodeVer) { throw "内置 Node 运行时校验失败：$bundledVer != $nodeVer" }
+          Write-Host "内置 Node 运行时：$nodeVer"
+
+          $suffix = if ('${{ github.ref_type }}' -eq 'tag') { '${{ github.ref_name }}' } else { 'dev' }
+          $zipName = "steam-grouper-portable-$suffix.zip"
+          if (Test-Path $zipName) { Remove-Item $zipName -Force }
+          Compress-Archive -Path $stage -DestinationPath $zipName -Force
+          Get-FileHash -Path $zipName -Algorithm SHA256 | ForEach-Object { "$($_.Hash.ToLower())  $zipName" } | Set-Content -Path "$zipName.sha256" -Encoding ascii
+          Get-ChildItem -Filter 'steam-grouper-portable-*' | ForEach-Object { Write-Host $_.Name $_.Length }
       - uses: actions/upload-artifact@v4
         with:
           name: steam-grouper-portable
-          path: steam-grouper-portable.zip
+          path: |
+            steam-grouper-portable-*.zip
+            steam-grouper-portable-*.zip.sha256
       - name: 发布 Release
         if: startsWith(github.ref, 'refs/tags/')
         shell: pwsh
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          gh release create ${{ github.ref_name }} steam-grouper-portable.zip --title "steam-grouper ${{ github.ref_name }}" --generate-notes
+          $zip = Get-ChildItem -Filter 'steam-grouper-portable-*.zip' | Select-Object -First 1
+          if (-not $zip) { throw '找不到便携包 zip' }
+          gh release create ${{ github.ref_name }} $zip.FullName "$($zip.FullName).sha256" --title "Steam 分组 AI 助手 ${{ github.ref_name }}" --notes-file .github/release-notes.md

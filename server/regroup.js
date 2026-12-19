@@ -139,7 +139,7 @@ export async function regroupPlanJob(job, { rules } = {}) {
   );
 }
 
-export function startRegroupPlan(body, buildStateFn, estimate = null) {
+export function startRegroupPlan(body, buildStateFn) {
   const rules = String(body && body.rules != null ? body.rules : '').replace(/\r\n/g, '\n').trim();
   if (!rules) throw new UserError('请先写下你的分组规则，再生成方案。', 'NEED_RULES');
   if (rules.length > MAX_RULES_LENGTH) {
@@ -155,7 +155,7 @@ export function startRegroupPlan(body, buildStateFn, estimate = null) {
       job.state = buildStateFn();
       return msg;
     },
-    { ifBusy: 'reject', estimate },
+    { ifBusy: 'reject' },
   );
 }
 
@@ -264,7 +264,7 @@ export async function applyRegroupPlan({ planId } = {}) {
     throw new UserError('分组方案已更新，请刷新页面确认后再写入。', 'STALE_PLAN');
   }
   if (plan.librarySig && plan.librarySig !== librarySignature(db)) {
-    throw new UserError('生成方案后库存发生了变化（新游戏、忽略名单或扫描结果变了），请重新生成方案。', 'STALE_PLAN');
+    throw new UserError('生成方案后库存发生了变化（未分组游戏、忽略名单或扫描结果变了），请重新生成方案。', 'STALE_PLAN');
   }
 
   const preserveNames = config.ignoreCollections || [];
@@ -281,7 +281,7 @@ export async function applyRegroupPlan({ planId } = {}) {
     appids: g.members.map((m) => m.appid),
   }));
   const totalGames = desired.reduce((n, g) => n + g.appids.length, 0);
-  // 撤销这次重置所需：逐款改动 + 重置前的本地建议 / 首次审视 / 描述快照
+  // 撤销这次重置所需：逐款改动 + 重置前的本地建议 / 待确认 / 描述快照
   const changes = buildRegroupChanges({ before: live.managed, desired, games: db.games });
   const localUndo = {
     suggestions: JSON.parse(JSON.stringify(db.suggestions || {})),

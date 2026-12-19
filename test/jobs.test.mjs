@@ -74,19 +74,13 @@ test('取消已结束的任务 / 没有任务时的返回与错误码', async ()
   assert.equal(fin.cancelled, false);
 });
 
-test('任务取消：estimate 随任务透出；上游 AbortError 也归为取消', async () => {
-  const est = { calls: 3, tokens: 1200, games: 60, note: '粗估' };
-  const r = runJob(
-    't-est',
-    async () => {
-      await wait(60);
-      const e = new Error('This operation was aborted');
-      e.name = 'AbortError';
-      throw e;
-    },
-    { estimate: est },
-  );
-  assert.deepEqual(getJob(r.jobId).estimate, est);
+test('任务取消：上游 AbortError 也归为取消', async () => {
+  const r = runJob('t-abort', async () => {
+    await wait(60);
+    const e = new Error('This operation was aborted');
+    e.name = 'AbortError';
+    throw e;
+  });
   await wait(10);
   // 主动取消（signal 已 abort，模拟大模型请求被中止后抛 AbortError）
   cancelJob(r.jobId);

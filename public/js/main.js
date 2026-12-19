@@ -1,12 +1,11 @@
 /* 事件绑定与初始化（入口模块） */
 import { $, $$, S, setS, ui, api, toast, PRESETS } from './core.js';
-import { renderAll, showTab, updateRulesStatus, updateSettingsDirtyNote, toggleEngineAreas, updatePickedButtons } from './view.js';
+import { renderAll, showTab, updateRulesStatus, updateSettingsDirtyNote, toggleEngineAreas, updatePickedButtons, openGroupMenu, closeGroupMenu } from './view.js';
 import {
   refreshSteamPill,
   closeSteamModal,
   doScan,
   cancelCurrentJob,
-  startOverviewJob,
   handleOverviewAction,
   regen,
   ackItem,
@@ -45,16 +44,14 @@ function bindEvents() {
   $('#bannerSettings').addEventListener('click', () => showTab('settings'));
 
   $$('.tab').forEach((t) => t.addEventListener('click', () => showTab(t.dataset.tab)));
-  // 顶部统计卡：点击跳到对应页面（新游戏 / 首次审视都会跳到「待处理」并定位到对应分区）
+  // 顶部统计卡：点击跳到对应页面（「待处理」卡定位到待处理页顶部）
   $$('.stat[data-jump]').forEach((el) =>
     el.addEventListener('click', () => {
       const j = el.dataset.jump;
-      if (j === 'pending-new' || j === 'pending-grouped') {
-        showTab('pending');
-        const sec = $(j === 'pending-new' ? '#secNew' : '#secGrouped');
-        if (sec && typeof sec.scrollIntoView === 'function') sec.scrollIntoView({ behavior: 'smooth', block: 'start' });
-      } else {
-        showTab(j);
+      showTab(j);
+      if (j === 'pending') {
+        const panel = $('#panel-pending');
+        if (panel && typeof panel.scrollIntoView === 'function') panel.scrollIntoView({ behavior: 'smooth', block: 'start' });
       }
     }),
   );
@@ -127,8 +124,6 @@ function bindEvents() {
   $('#btnRegroupPlan').addEventListener('click', () => generateRegroupPlan());
   $('#btnExampleRules').addEventListener('click', () => exampleRules());
 
-  $('#btnDescribeAll').addEventListener('click', () => startOverviewJob('/api/overview/describe', {}, $('#btnDescribeAll')));
-
   document.addEventListener('input', (e) => {
     const t = e.target;
     if (t.classList && t.classList.contains('group-input')) {
@@ -189,10 +184,10 @@ function bindEvents() {
   });
 
   $('#btnResetGrouped').addEventListener('click', () => {
-    if (confirm('清除所有「首次审视」记录？\n\n之后所有已分组的游戏会在后续扫描中重新被提示一次。')) doReset('grouped');
+    if (confirm('清除所有「待确认」记录？\n\n之后所有已分组的游戏会在后续扫描中重新被提示一次。')) doReset('grouped');
   });
   $('#btnResetAll').addEventListener('click', () => {
-    if (confirm('清空全部建议与历史？\n\n包括新游戏已经生成过的建议，下次扫描会重新生成（可能再次调用大模型）。')) doReset('all');
+    if (confirm('清空全部建议与历史？\n\n包括未分组游戏已经生成过的建议，下次扫描会重新生成（可能再次调用大模型）。')) doReset('all');
   });
   $('#btnQuitTop').addEventListener('click', quitApp);
 
@@ -210,6 +205,54 @@ function bindEvents() {
   $('#btnRecheck').addEventListener('click', refreshSteamPill);
   $('#btnCloseModal').addEventListener('click', closeSteamModal);
 
+  // 建议分组下拉：聚焦或点击时列出当前全部分组（不受输入框内容过滤），可点选或继续手输新组名
+  let groupMenuInput = null;
+  let groupMenuAt = 0;
+  const showGroupMenu = (input) => {
+    groupMenuInput = input;
+    groupMenuAt = Date.now();
+    openGroupMenu(input);
+  };
+  document.addEventListener('focusin', (e) => {
+    if (e.target.classList && e.target.classList.contains('group-input')) showGroupMenu(e.target);
+  });
+  document.addEventListener('click', (e) => {
+    const input = e.target.closest && e.target.closest('.group-input');
+    if (input) {
+      showGroupMenu(input);
+      return;
+    }
+    if (!e.target.closest || !e.target.closest('#groupMenu')) closeGroupMenu();
+  });
+  const groupMenu = $('#groupMenu');
+  if (groupMenu) {
+    // 阻止输入框失焦，点选项时保持焦点在输入框上
+    groupMenu.addEventListener('mousedown', (e) => e.preventDefault());
+    groupMenu.addEventListener('click', (e) => {
+      const btn = e.target.closest('.group-option');
+      if (!btn || !groupMenuInput) return;
+      groupMenuInput.value = btn.dataset.value || '';
+      groupMenuInput.dispatchEvent(new Event('input', { bubbles: true }));
+      groupMenuInput.focus();
+      closeGroupMenu();
+    });
+  }
+  document.addEventListener('focusout', (e) => {
+    if (e.target.classList && e.target.classList.contains('group-input')) {
+      const input = e.target;
+      setTimeout(() => {
+        if (document.activeElement !== input) closeGroupMenu();
+      }, 0);
+    }
+  });
+  window.addEventListener('resize', closeGroupMenu);
+  document.addEventListener('scroll', (e) => {
+    if (e.target && e.target.id === 'groupMenu') return;
+    // 聚焦输入框时浏览器可能自动滚动页面，刚打开的下拉不要被这次滚动立刻关掉
+    if (Date.now() - groupMenuAt < 200) return;
+    closeGroupMenu();
+  }, true);
+
   // 设置页有未保存修改时，刷新 / 关页前提示
   window.addEventListener('beforeunload', (e) => {
     if (!ui.settingsDirty) return;
@@ -217,9 +260,39 @@ function bindEvents() {
     e.returnValue = '';
   });
 
-  // ESC 关闭弹窗
+  // 键盘：ESC 关闭弹窗 / 下拉；上下键选择分组，回车确认
   document.addEventListener('keydown', (e) => {
     if (e.key === 'Escape' && ui.modalWanted) closeSteamModal();
+    const t = e.target;
+    const isGroupInput = t && t.classList && t.classList.contains('group-input');
+    const menu = $('#groupMenu');
+    const open = menu && !menu.hidden;
+    if (!isGroupInput) {
+      if (e.key === 'Escape' && open) closeGroupMenu();
+      return;
+    }
+    if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
+      e.preventDefault();
+      if (!open) {
+        showGroupMenu(t);
+        return;
+      }
+      const opts = $('.group-option', menu);
+      if (!opts.length) return;
+      let idx = opts.findIndex((b) => b.classList.contains('active'));
+      idx = e.key === 'ArrowDown' ? (idx + 1) % opts.length : (idx - 1 + opts.length) % opts.length;
+      opts.forEach((b, i) => b.classList.toggle('active', i === idx));
+      if (opts[idx].scrollIntoView) opts[idx].scrollIntoView({ block: 'nearest' });
+    } else if (e.key === 'Enter' && open) {
+      const act = menu.querySelector('.group-option.active');
+      if (act) {
+        e.preventDefault();
+        act.click();
+      }
+    } else if (e.key === 'Escape' && open) {
+      e.preventDefault();
+      closeGroupMenu();
+    }
   });
 }
 

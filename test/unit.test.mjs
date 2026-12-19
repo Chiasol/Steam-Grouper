@@ -107,7 +107,7 @@ const owned = [
   { appid: 5, name: 'Epsilon', playtime: 50 },
 ];
 
-test('computePending: 新游戏优先、首次审视上限与顺延、已归档不再出现', () => {
+test('computePending: 新游戏优先、待确认上限与顺延、已归档不再出现', () => {
   const groups = [
     { name: 'G1', appids: [1, 2, 3] },
     { name: '收藏夹', appids: [4] }, // 被忽略
@@ -120,7 +120,7 @@ test('computePending: 新游戏优先、首次审视上限与顺延、已归档�
     ignoredNames: ['收藏夹'],
     groupedPerRun: 1,
   });
-  // 4 没有有效分组 -> 新游戏；5 在 G2 未建议 -> 首次审视
+  // 4 没有有效分组 -> 新游戏；5 在 G2 未建议 -> 待确认
   assert.deepEqual(plan.newGames.map((g) => g.appid), [4]);
   assert.equal(plan.newGames[0].mode, 'new');
   assert.deepEqual(plan.groupedThisRun.map((g) => g.appid), [2]); // 按名称排序优先 Beta
@@ -133,7 +133,7 @@ test('computePending: 新游戏优先、首次审视上限与顺延、已归档�
   assert.deepEqual(plan.groupViews.map((g) => g.name), ['G1', 'G2']);
 });
 
-test('computePending: 被忽略的游戏不进入新游戏/首次审视，也不计入未分组与归档', () => {
+test('computePending: 被忽略的游戏不进入新游戏/待确认，也不计入未分组与归档', () => {
   const groups = [
     { name: 'G1', appids: [1, 2] },
     { name: 'G2', appids: [5] },
@@ -146,7 +146,7 @@ test('computePending: 被忽略的游戏不进入新游戏/首次审视，也不
     ignoredGames: {
       3: { appid: 3, name: 'Gamma' }, // 未分组游戏被忽略
       4: { appid: 4, name: 'Delta' }, // 未分组游戏被忽略
-      2: { appid: 2, name: 'Beta' }, // 已分组游戏被忽略：不再进入首次审视
+      2: { appid: 2, name: 'Beta' }, // 已分组游戏被忽略：不再进入待确认
     },
     groupedPerRun: 10,
   });
@@ -169,7 +169,7 @@ test('transientHint: 只对名称像测试版/试玩版的游戏给出提示', (
   assert.equal(transientHint('inZOI: Creative Studio'), '');
 });
 
-test('computePending: 已建议过的新游戏被分组后不会再进入首次审视', () => {
+test('computePending: 已建议过的新游戏被分组后不会再进入待确认', () => {
   const plan = computePending({
     owned: [{ appid: 1, name: 'A', playtime: 1 }],
     groups: [{ name: 'G', appids: [1] }],

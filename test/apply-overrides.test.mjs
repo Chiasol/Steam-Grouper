@@ -25,13 +25,13 @@ test('buildSuggestionOps：overrides 手动改过的分组优先于已存建议'
     appids: [1, 3],
     overrides: { 1: '  My   Group ', 3: 'Old' },
   });
-  // 1：新游戏被改到新分组 My Group；3：首次审视原本建议新组 Fresh，被改回当前分组 Old → 只归档
+  // 1：新游戏被改到新分组 My Group；3：待确认原本建议新组 Fresh，被改回当前分组 Old → 只归档
   assert.deepEqual(r.ops, [{ appid: 1, name: 'Alpha', type: 'add', toGroup: 'My Group', fromGroups: [] }]);
   assert.deepEqual(r.keeps, [{ appid: 3, name: 'Gamma', group: 'Old' }]);
   assert.deepEqual(r.missingSuggestion, []);
 });
 
-test('buildSuggestionOps：首次审视的保留 / 换组 / 新分组分别落入 keeps 与 ops', () => {
+test('buildSuggestionOps：待确认的保留 / 换组 / 新分组分别落入 keeps 与 ops', () => {
   // 整页 grouped 范围：2 保留当前分组 Old → keep；3 从 Old 换到新组 Fresh → move
   const g = buildSuggestionOps({ pendingNew, pendingGrouped, suggestions, scope: 'grouped' });
   assert.deepEqual(g.keeps, [{ appid: 2, name: 'Beta', group: 'Old' }]);
