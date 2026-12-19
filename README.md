@@ -9,9 +9,11 @@
 
 ## 快速开始（Windows）
 
+> **从 GitHub 下载 ZIP 的话**：解压前先右键 ZIP →「属性」→ 勾选底部的「解除锁定」→ 确定。否则 Windows 会给文件打上「来自网络」的标记，首次运行会弹出「未知发布者」安全警告，并可能因脚本未签名被系统拦住。已经解压过的话，在工具目录打开 PowerShell 执行一次 `Get-ChildItem -Recurse | Unblock-File` 也能去掉（用 `git clone` 没有这个问题）。
+
 1. **启动**：右键 `launcher.ps1` →「使用 PowerShell 运行」。
-   - 后台运行、无控制台窗口，几秒后自动打开 `http://127.0.0.1:5178`；已在运行时再操作只会打开页面。
-   - 首次运行自动安装依赖（需联网）。需要 Node.js 22+（会在 PATH、`Program Files\nodejs` 等处自动查找）；失败会弹窗显示日志尾部，详见 `data\launcher.log`、`data\launcher.err.log`。
+   - 程序在后台启动，几秒后自动打开 `http://127.0.0.1:5178`（端口被别的程序占用时自动顺延到 5179…）；本目录已在运行时再操作只会打开页面。同一台电脑上的另一份拷贝互不干扰。
+   - 首次运行自动安装依赖（需联网）：首次会保留几秒控制台窗口显示「正在安装依赖」，装完自动隐藏。需要 Node.js 22+（会在 PATH、`Program Files\nodejs` 等处自动查找）；失败会弹窗显示日志尾部，详见 `data\launcher.log`、`data\launcher.err.log`、`data\install.log`。
    - 直接双击 `launcher.ps1` 只会用记事本打开，不会启动。
    - 系统策略禁用 PowerShell 时可用 `start.bat` 兜底（会保留控制台窗口，关闭即停）。
 2. 在「设置」里填写 SteamID64、Steam Web API Key（[申请地址](https://steamcommunity.com/dev/apikey)）、大模型接口（或选「标签规则」），测试连接后保存。
@@ -51,6 +53,7 @@
 
 ## 常见问题
 
+- **弹出「未知发布者」/ 提示「未对文件进行数字签名，无法运行」**：文件是下载的 ZIP 解压出来的，带了网络标记。右键 ZIP → 属性 → 勾选「解除锁定」后重新解压；或对已解压目录执行 `Get-ChildItem -Recurse | Unblock-File`。程序成功运行一次后也会自动清掉目录里所有文件的该标记。
 - **提示 Steam 正在运行**：从托盘完全退出 Steam，程序每 4 秒检测一次，通过后自动继续。
 - **测试连接读到 0 款游戏**：核对 SteamID64（17 位）、API Key 与隐私设置。
 - **大模型输出解析失败**：程序会自动重试一次；频繁失败可换模型或改用「标签规则」。

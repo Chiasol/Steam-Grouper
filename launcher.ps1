@@ -19,24 +19,43 @@ if (-not $base) { $base = Split-Path -Parent $MyInvocation.MyCommand.Path }
 $dataDir = Join-Path $base 'data'
 $outLog = Join-Path $dataDir 'launcher.log'
 $errLog = Join-Path $dataDir 'launcher.err.log'
+$installOut = Join-Path $dataDir 'install.log'
+$installErr = Join-Path $dataDir 'install.err.log'
 $noBrowser = ($env:SG_NO_BROWSER -eq '1')
 
-# 从资源管理器（右键「使用 PowerShell 运行」/快捷方式）拉起时，立刻隐藏这个 PowerShell 窗口；
-# 在终端里手动运行时（父进程是终端）保持窗口不动。
-function Hide-OwnConsoleIfFromExplorer {
+# 下载自 GitHub ZIP 的文件带「网络标记」(Zone.Identifier)，会让 Windows 弹「未知发布者」，
+# 并在 RemoteSigned 策略下拦截未签名的 ps1。程序跑起来后顺手清掉工具目录里所有文件的标记。
+function Remove-WebMarks {
   try {
-    $me = Get-CimInstance Win32_Process -Filter "ProcessId=$PID"
-    if (-not $me) { return }
-    $parent = Get-CimInstance Win32_Process -Filter ("ProcessId=" + $me.ParentProcessId)
-    if ($parent -and $parent.Name -ieq 'explorer.exe') {
-      Add-Type -Namespace SGLauncher -Name Native -MemberDefinition '[DllImport("user32.dll")] public static extern bool ShowWindow(IntPtr hWnd, int nCmdShow);'
-      $h = (Get-Process -Id $PID).MainWindowHandle
-      if ($h -ne [IntPtr]::Zero) { [void][SGLauncher.Native]::ShowWindow($h, 0) }
+    Get-ChildItem -LiteralPath $base -Recurse -File -ErrorAction SilentlyContinue | ForEach-Object {
+      try {
+        if (Get-Item -LiteralPath $_.FullName -Stream Zone.Identifier -ErrorAction SilentlyContinue) {
+          Unblock-File -LiteralPath $_.FullName -ErrorAction SilentlyContinue
+        }
+      } catch { }
     }
   } catch { }
 }
 
-function Test-AppUp([string]$u) {
+function Test-FromExplorer {
+  try {
+    $me = Get-CimInstance Win32_Process -Filter "ProcessId=$PID"
+    if (-not $me) { return $false }
+    $parent = Get-CimInstance Win32_Process -Filter ("ProcessId=" + $me.ParentProcessId)
+    return [bool]($parent -and $parent.Name -ieq 'explorer.exe')
+  } catch { return $false }
+}
+
+function Hide-OwnConsole {
+  try {
+    Add-Type -Namespace SGLauncher -Name Native -MemberDefinition '[DllImport("user32.dll")] public static extern bool ShowWindow(IntPtr hWnd, int nCmdShow);' -ErrorAction SilentlyContinue
+    $h = (Get-Process -Id $PID).MainWindowHandle
+    if ($h -ne [IntPtr]::Zero) { [void][SGLauncher.Native]::ShowWindow($h, 0) }
+  } catch { }
+}
+
+# 端口上响应的是不是「本目录」的实例：ok 为 true 且 dataDir 与本目录一致（旧版没有 dataDir 字段时只要 ok 即可）
+function Test-OwnApp([string]$u) {
   if (-not $u) { return $false }
   try {
     $req = [System.Net.HttpWebRequest]::Create($u + '/api/state')
@@ -48,20 +67,26 @@ function Test-AppUp([string]$u) {
     $txt = $sr.ReadToEnd()
     $sr.Close()
     $resp.Close()
-    if ($txt -match '"ok"\s*:\s*true') { return $true }
+    if ($txt -notmatch '"ok"\s*:\s*true') { return $false }
+    if ($txt -match '"dataDir"\s*:\s*"((?:[^"\\]|\\.)*)"') {
+      $remote = ($Matches[1] -replace '\\\\', '\').TrimEnd('\', '/')
+      $mine = $dataDir.TrimEnd('\', '/')
+      if ($remote -ine $mine) { return $false }
+    }
+    return $true
   } catch { }
   return $false
 }
 
+# 只认本目录 data\runtime.json 记录的实例；别的目录/拷贝启动的程序占着 5178 不会被误认
 function Get-ActiveUrl {
   $rf = Join-Path $dataDir 'runtime.json'
   if (Test-Path -LiteralPath $rf) {
     try {
       $j = Get-Content -LiteralPath $rf -Raw -Encoding UTF8 | ConvertFrom-Json
-      if ($j.url -and (Test-AppUp ([string]$j.url))) { return [string]$j.url }
+      if ($j.url -and (Test-OwnApp ([string]$j.url))) { return [string]$j.url }
     } catch { }
   }
-  if (Test-AppUp 'http://127.0.0.1:5178') { return 'http://127.0.0.1:5178' }
   return ''
 }
 
@@ -85,13 +110,23 @@ function Read-Tail([string]$file, [int]$max) {
   return ''
 }
 
-function Read-LogsTail([int]$max) {
-  $a = Read-Tail $outLog $max
-  $b = Read-Tail $errLog $max
+function Join-Tails([string]$a, [string]$b) {
   if ($a -and $b) { return ($a.TrimEnd() + "`r`n--- 错误输出 ---`r`n" + $b.TrimEnd()) }
   if ($a) { return $a.TrimEnd() }
   if ($b) { return $b.TrimEnd() }
+  return ''
+}
+
+function Read-LogsTail([int]$max) {
+  $t = Join-Tails (Read-Tail $outLog $max) (Read-Tail $errLog $max)
+  if ($t) { return $t }
   return '（暂无日志）'
+}
+
+function Read-InstallTail([int]$max) {
+  $t = Join-Tails (Read-Tail $installOut $max) (Read-Tail $installErr $max)
+  if ($t) { return $t }
+  return '（暂无安装日志）'
 }
 
 function Find-Node {
@@ -125,9 +160,38 @@ function Find-Node {
   return ''
 }
 
+function Test-DepsReady {
+  & $node --input-type=module -e "import('classic-level').then(()=>process.exit(0)).catch(()=>process.exit(2))" *> $null
+  return ($LASTEXITCODE -eq 0)
+}
+
+function Install-Deps {
+  Remove-Item -LiteralPath $installOut, $installErr -Force -ErrorAction SilentlyContinue
+  $npmCli = Join-Path $nodeDir 'node_modules\npm\bin\npm-cli.js'
+  $p = $null
+  if (Test-Path -LiteralPath $npmCli) {
+    $line = '"' + $npmCli + '" install --no-audit --no-fund --loglevel=warn'
+    $p = Start-Process -FilePath $node -ArgumentList $line -WorkingDirectory $base -WindowStyle Hidden -RedirectStandardOutput $installOut -RedirectStandardError $installErr -PassThru
+  } else {
+    $npmCmd = Get-Command npm.cmd -ErrorAction SilentlyContinue
+    if ($npmCmd -and $npmCmd.Source) {
+      $line = '/c ""' + $npmCmd.Source + '" install --no-audit --no-fund --loglevel=warn"'
+      $p = Start-Process -FilePath $env:ComSpec -ArgumentList $line -WorkingDirectory $base -WindowStyle Hidden -RedirectStandardOutput $installOut -RedirectStandardError $installErr -PassThru
+    }
+  }
+  if (-not $p) { return -1 }
+  if (-not $p.WaitForExit(300000)) {
+    try { $p.Kill() } catch { }
+    return 124
+  }
+  return $p.ExitCode
+}
+
+$fromExplorer = Test-FromExplorer
 $activeUrl = Get-ActiveUrl
 
 if ($Stop) {
+  if ($fromExplorer) { Hide-OwnConsole }
   if (-not $activeUrl) {
     Show-Box 'Steam 分组助手当前没有在运行。' 'Information'
     exit 0
@@ -157,10 +221,9 @@ if ($Stop) {
   exit 0
 }
 
-Hide-OwnConsoleIfFromExplorer
-
 # 已经在运行：直接打开页面，不再启动第二个
 if ($activeUrl) {
+  if ($fromExplorer) { Hide-OwnConsole }
   if (-not $noBrowser) { Start-Process $activeUrl }
   exit 0
 }
@@ -168,9 +231,11 @@ if ($activeUrl) {
 New-Item -ItemType Directory -Force -Path $dataDir | Out-Null
 Remove-Item -LiteralPath $outLog -Force
 Remove-Item -LiteralPath $errLog -Force
+Remove-WebMarks
 
 $node = Find-Node
 if (-not $node) {
+  if ($fromExplorer) { Hide-OwnConsole }
   Show-Box ("没有找到 Node.js。`r`n`r`n请到 https://nodejs.org/zh-cn/download 下载 LTS 版本，安装时保持默认选项，装完后重新运行 launcher.ps1。") 'Exclamation'
   exit 1
 }
@@ -180,25 +245,32 @@ $verText = (& $node -p "process.versions.node" 2>$null | Out-String).Trim()
 $major = 0
 try { $major = [int]($verText.Split('.')[0]) } catch { $major = 0 }
 if ($major -lt 22) {
+  if ($fromExplorer) { Hide-OwnConsole }
   Show-Box ("当前 Node.js 版本过低（检测到 " + $verText + "），需要 22 或更新版本。`r`n`r`n请到 https://nodejs.org/zh-cn/download 下载安装 LTS 版本后重试。") 'Exclamation'
   exit 1
 }
 
-# 首次运行：安装依赖（用 node 自带的 npm-cli.js，不经过 cmd）
-$pkgDir = Join-Path $base 'node_modules\classic-level'
-if (-not (Test-Path -LiteralPath $pkgDir)) {
-  $npmCli = Join-Path $nodeDir 'node_modules\npm\bin\npm-cli.js'
-  if (Test-Path -LiteralPath $npmCli) {
-    Push-Location $base
-    & $node $npmCli install --no-audit --no-fund 2>&1 | Out-File -FilePath $outLog -Encoding UTF8 -Append
-    Pop-Location
+# 首次运行：安装依赖（用 node 自带的 npm-cli.js；期间保持控制台可见，安装完再隐藏）
+Push-Location -LiteralPath $base
+$depsOk = Test-DepsReady
+if (-not $depsOk) {
+  if ($fromExplorer) {
+    Write-Host ''
+    Write-Host '  首次运行：正在安装依赖（需要联网，通常几秒到几十秒），请稍候...'
   }
-  if (-not (Test-Path -LiteralPath $pkgDir)) {
-    $msg = "依赖安装失败（或缺少 npm）。请检查网络后重试。`r`n`r`n" + (Read-LogsTail 1200) + "`r`n详细日志：" + $outLog
+  $code = Install-Deps
+  $depsOk = Test-DepsReady
+  if (-not $depsOk) {
+    Pop-Location
+    $msg = "依赖安装失败（退出码 " + $code + "）。请检查网络后重试；如果这台电脑里的 Node.js 不带 npm，请重新安装 Node.js 22+ 官方版本。`r`n`r`n" + (Read-InstallTail 1000) + "`r`n`r`n详细日志：" + $installOut + " / " + $installErr
+    if ($fromExplorer) { Hide-OwnConsole }
     Show-Box $msg 'Exclamation'
     exit 1
   }
 }
+Pop-Location
+
+if ($fromExplorer) { Hide-OwnConsole }
 
 # 隐藏窗口、直接启动 node server/index.js（不经过 cmd / start.bat）
 $env:SG_NO_OPEN = '1'

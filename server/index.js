@@ -87,7 +87,7 @@ async function handleApi(req, res, url) {
   const route = `${req.method} ${url.pathname}`;
 
   if (route === 'GET /api/state') {
-    return sendJson(res, 200, buildState());
+    return sendJson(res, 200, { ...buildState(), dataDir: DATA_DIR });
   }
 
   if (route === 'GET /api/defaults') {
@@ -316,12 +316,29 @@ function openBrowser(url) {
   } catch {}
 }
 
+/** 判断某个 /api/state 返回的 dataDir 是否就是本实例的数据目录（同一份工具，而不是另一份拷贝） */
+function sameDataDir(remote) {
+  if (!remote) return false;
+  const norm = (p) => {
+    const abs = path.resolve(String(p)).replace(/[\\/]+$/, '');
+    return process.platform === 'win32' ? abs.toLowerCase() : abs;
+  };
+  try {
+    return norm(remote) === norm(DATA_DIR);
+  } catch {
+    return false;
+  }
+}
+
+/** 探测端口上已有的 /api/state：{ same } 其中 same 表示数据目录与本实例一致；不是本程序返回 null */
 async function probeExisting(port) {
   try {
     const r = await fetch(`http://${HOST}:${port}/api/state`, { signal: AbortSignal.timeout(1500) });
-    return r.ok;
+    if (!r.ok) return null;
+    const j = await r.json().catch(() => null);
+    return { same: !!(j && sameDataDir(j.dataDir)) };
   } catch {
-    return false;
+    return null;
   }
 }
 
@@ -329,7 +346,8 @@ function listen(port, attempt = 0) {
   server.once('error', async (err) => {
     if (err.code === 'EADDRINUSE' && attempt < 10) {
       const existing = await probeExisting(port);
-      if (existing) {
+      // 只有同一份工具（同一 data 目录）已在运行时才复用它；另一份拷贝/别的程序占着端口就顺延到下一个端口
+      if (existing && existing.same) {
         console.log(`steam-grouper 已经在运行：http://${HOST}:${port}`);
         openBrowser(`http://${HOST}:${port}`);
         process.exit(0);
