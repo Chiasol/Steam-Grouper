@@ -167,6 +167,15 @@ function Test-DepsReady {
 
 function Install-Deps {
   Remove-Item -LiteralPath $installOut, $installErr -Force -ErrorAction SilentlyContinue
+  # 上次失败可能留下半截 node_modules，npm 清理时会 EPERM；先自己移走再全新安装
+  $nm = Join-Path $base 'node_modules'
+  if (Test-Path -LiteralPath $nm) {
+    Remove-Item -LiteralPath $nm -Recurse -Force -ErrorAction SilentlyContinue
+    if (Test-Path -LiteralPath $nm) {
+      $bak = Join-Path $base ('node_modules.old-' + (Get-Date -Format 'yyyyMMdd-HHmmss'))
+      Move-Item -LiteralPath $nm -Destination $bak -ErrorAction SilentlyContinue
+    }
+  }
   $npmCli = Join-Path $nodeDir 'node_modules\npm\bin\npm-cli.js'
   $p = $null
   if (Test-Path -LiteralPath $npmCli) {
@@ -240,7 +249,11 @@ if (-not $node) {
   exit 1
 }
 
+# 关键：把 node 所在目录放到 PATH 最前面。
+# 从资源管理器启动时 PATH 里往往没有 node（本启动器会去 WorkBuddy/nvm 等目录找），
+# 而 npm 安装依赖时执行 node-gyp-build 等脚本需要 cmd 里能直接找到 node，否则报「'node' 不是内部或外部命令」。
 $nodeDir = Split-Path -Parent $node
+$env:Path = $nodeDir + ';' + $env:Path
 $verText = (& $node -p "process.versions.node" 2>$null | Out-String).Trim()
 $major = 0
 try { $major = [int]($verText.Split('.')[0]) } catch { $major = 0 }
