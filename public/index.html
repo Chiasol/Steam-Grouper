@@ -1,0 +1,327 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Steam 分组助手</title>
+<link rel="stylesheet" href="/style.css">
+</head>
+<body>
+<header class="topbar">
+  <div class="brand">
+    <div class="logo">SG</div>
+    <div>
+      <h1>Steam 分组助手</h1>
+      <p class="sub">只读库存与现有分组 · 只给建议，不修改你的 Steam</p>
+    </div>
+  </div>
+  <div class="top-actions">
+    <span id="steamPill" class="pill pill-idle">正在检查 Steam…</span>
+    <button id="btnQuitTop" class="btn btn-sm btn-ghost btn-quit" type="button" title="停止后台程序；下次右键工具目录里的「launcher.ps1」→「使用 PowerShell 运行」重新打开">退出程序</button>
+    <button id="btnScan" class="btn btn-primary">扫描并生成建议</button>
+  </div>
+</header>
+
+<div id="scanBar" class="scanbar" hidden>
+  <div class="scanbar-top">
+    <span id="scanText">准备中…</span>
+    <span id="scanPct">0%</span>
+  </div>
+  <div class="scanbar-track"><div id="scanFill" class="scanbar-fill"></div></div>
+</div>
+
+<main class="wrap">
+  <div id="setupBanner" class="banner banner-warn" hidden>
+    <span id="setupBannerText"></span>
+    <button id="bannerSettings" class="btn btn-sm">去设置</button>
+  </div>
+
+  <div id="warnBanner" class="banner" hidden></div>
+
+  <section class="stats">
+    <div class="stat stat-accent">
+      <span class="stat-num" id="statNew">–</span>
+      <span class="stat-label">新游戏 · 待分组（优先处理）</span>
+    </div>
+    <div class="stat">
+      <span class="stat-num" id="statGrouped">–</span>
+      <span class="stat-label">已分组 · 首次审视（只提一次）</span>
+    </div>
+    <div class="stat">
+      <span class="stat-num" id="statArchived">–</span>
+      <span class="stat-label">已归档（不再提示）</span>
+    </div>
+    <div class="stat">
+      <span class="stat-num" id="statOwned">–</span>
+      <span class="stat-label">库存游戏（含家庭库）/ 现有分组</span>
+    </div>
+  </section>
+
+  <nav class="tabs">
+    <button class="tab active" data-tab="new">新游戏 <span class="badge" id="badgeNew">0</span></button>
+    <button class="tab" data-tab="grouped">首次审视 <span class="badge" id="badgeGrouped">0</span></button>
+    <button class="tab" data-tab="overview">分组总览 <span class="badge" id="badgeOverview">0</span></button>
+    <button class="tab" data-tab="history">历史记录</button>
+    <button class="tab" data-tab="settings">设置</button>
+  </nav>
+
+  <!-- 新游戏 -->
+  <section id="panel-new" class="panel">
+    <div class="panel-head">
+      <div>
+        <h2>新游戏（不在任何分组里）</h2>
+        <p class="hint">这些游戏每轮扫描都会出现，直到你在 Steam 里把它们分进分组。带「家庭库」标签的是 Steam 家庭组共享给你的游戏（需在「设置 → 家庭共享库」填令牌才会读取）。<br>Steam API 按账户的许可证列表返回游戏：已从库里移除、但许可证没有撤销的测试版 / 试玩版也会被返回。确认不想再看到的，点卡片上的「忽略」，之后不再为它生成建议，可在「设置 → 数据」里恢复。</p>
+      </div>
+      <div class="panel-actions">
+        <button id="btnForceScan" class="btn" title="重新扫描并忽略已有缓存，全部重新生成">全部重新生成</button>
+      </div>
+    </div>
+    <div id="groupsSummary" class="groups-summary"></div>
+    <div id="listNew" class="cards"></div>
+  </section>
+
+  <!-- 首次审视 -->
+  <section id="panel-grouped" class="panel" hidden>
+    <div class="panel-head">
+      <div>
+        <h2>已分组 · 首次审视</h2>
+        <p class="hint">这些游戏已经在现有分组里，但从未被建议过，所以只提示一次：确认「保留当前分组」或改到更合适的组。当前分组不贴切时（例如只是临时堆放的杂项组），建议会给出最接近的现有分组或提议新分组，而不是默认保留。看过、处理完后点卡片上的「已看过」归档，之后不会再出现；不点的话它会一直留在这里（不会重复生成或重复扣费）。</p>
+      </div>
+    </div>
+    <div id="listGrouped" class="cards"></div>
+    <p id="deferredNote" class="hint deferred-note" hidden></p>
+  </section>
+
+  <!-- 分组总览 -->
+  <section id="panel-overview" class="panel" hidden>
+    <div class="panel-head">
+      <div>
+        <h2>库存分组总览</h2>
+        <p class="hint">按分组列出库存里的全部游戏和分类描述。觉得某个组的描述与预期不符时，写下你的预期，让大模型给出组名建议，并重新判断该组下的游戏和未分组的新游戏应该怎么归类；结果可复制后回 Steam 手动调整。</p>
+      </div>
+      <div class="panel-actions">
+        <button id="btnDescribeAll" class="btn" type="button">生成缺少的分组描述</button>
+      </div>
+    </div>
+    <div id="overviewList" class="overview-list"></div>
+  </section>
+
+  <!-- 历史 -->
+  <section id="panel-history" class="panel" hidden>
+    <div class="panel-head">
+      <div>
+        <h2>扫描历史</h2>
+        <p class="hint">每次扫描的记录（最多保留 40 条）。</p>
+      </div>
+    </div>
+    <div class="table-wrap">
+      <table class="table">
+        <thead>
+          <tr>
+            <th>时间</th><th>引擎</th><th>库存</th><th>家庭库</th><th>新游戏</th><th>首次审视（本轮 / 顺延）</th><th>生成 / 复用 / 失败</th><th>资料抓取</th><th>备注</th>
+          </tr>
+        </thead>
+        <tbody id="historyBody"></tbody>
+      </table>
+    </div>
+  </section>
+
+  <!-- 设置 -->
+  <section id="panel-settings" class="panel" hidden>
+    <div class="panel-head">
+      <div>
+        <h2>设置</h2>
+        <p class="hint">所有设置只保存在本机的 <code>steam-grouper/data/config.json</code>，不会上传。</p>
+      </div>
+      <div class="panel-actions">
+        <button id="btnSaveTop" class="btn btn-primary">保存设置</button>
+      </div>
+    </div>
+
+    <div class="settings-grid">
+      <div class="set-card">
+        <h3>1. Steam 连接</h3>
+        <label class="field">
+          <span>SteamID64</span>
+          <input id="steamId64" type="text" inputmode="numeric" placeholder="17 位数字，例如 7656119xxxxxxxxxx" autocomplete="off">
+        </label>
+        <p class="field-hint" id="detectedHint" hidden></p>
+        <label class="field">
+          <span>Steam Web API Key</span>
+          <input id="steamApiKey" type="password" placeholder="在 steamcommunity.com/dev/apikey 免费申请" autocomplete="off">
+        </label>
+        <div class="field-row">
+          <button id="btnTestSteam" class="btn btn-sm">测试 Steam 连接</button>
+          <span id="steamTestResult" class="test-result"></span>
+        </div>
+        <details class="help">
+          <summary>怎么拿到这两样？库存读不到怎么办？</summary>
+          <ol>
+            <li><b>API Key</b>：打开 <a href="https://steamcommunity.com/dev/apikey" target="_blank" rel="noreferrer">steamcommunity.com/dev/apikey</a>，登录后域名随便填（如 <code>localhost</code>）即可申请。</li>
+            <li><b>SteamID64</b>：打开 Steam 客户端 → 右上角头像 →「账户明细」，或直接看个人资料页地址；也可以到 <a href="https://steamid.io" target="_blank" rel="noreferrer">steamid.io</a> 查询。它是 17 位数字。</li>
+            <li><b>隐私必须公开</b>：Steam → 隐私设置 →「游戏详情」设为「公开」，并取消勾选「即使用户可以查看我的游戏详情，也始终将总游戏时间设为私密」，否则 API 只会返回 0 款游戏。</li>
+            <li>网页里能看到的游戏，和 API 返回的（只含你拥有的）可能略有出入；家庭共享来的游戏不在库存里。</li>
+          </ol>
+        </details>
+        <details class="help">
+          <summary>高级：读取哪个本地账户的分组？</summary>
+          <p>一般留空即可：新版 Steam 客户端会把当前账户的分组存在 <code>Steam\userdata\账户ID\config\cloudstorage</code>，程序会按你填的 SteamID64 自动找到对应账户。只有旧版客户端才需要读 htmlcache，此时自动选用分组最多的账户，也可在下面手工指定 LevelDB 里的 UID。</p>
+          <label class="field">
+            <span>本地账户 UID（可留空，仅旧版 LevelDB 需要）</span>
+            <input id="leveldbUser" type="text" placeholder="例如 1070096371" autocomplete="off">
+          </label>
+        </details>
+      </div>
+
+      <div class="set-card">
+        <h3>2. 建议引擎</h3>
+        <div class="radio-row">
+          <label class="radio"><input type="radio" name="engine" value="llm"> <span>大模型（推荐）</span></label>
+          <label class="radio"><input type="radio" name="engine" value="rules"> <span>标签规则（不联网、不花钱）</span></label>
+        </div>
+
+        <div id="llmArea">
+          <label class="field">
+            <span>服务商预设</span>
+            <select id="llmPreset">
+              <option value="deepseek">DeepSeek（深度求索）</option>
+              <option value="openai">OpenAI</option>
+              <option value="qwen">通义千问（阿里云百炼）</option>
+              <option value="moonshot">Kimi / Moonshot</option>
+              <option value="siliconflow">硅基流动 SiliconFlow</option>
+              <option value="ollama">本地 Ollama</option>
+              <option value="custom">自定义（自己填下面两项）</option>
+            </select>
+          </label>
+          <label class="field">
+            <span>接口地址 Base URL（OpenAI 兼容格式）</span>
+            <input id="llmBaseUrl" type="text" placeholder="https://api.deepseek.com/v1" autocomplete="off">
+          </label>
+          <label class="field">
+            <span>模型名称</span>
+            <input id="llmModel" type="text" placeholder="deepseek-chat" autocomplete="off">
+          </label>
+          <label class="field">
+            <span>大模型 API Key</span>
+            <input id="llmApiKey" type="password" placeholder="sk-…" autocomplete="off">
+          </label>
+          <div class="field-row">
+            <button id="btnTestLlm" class="btn btn-sm">测试大模型连接</button>
+            <span id="llmTestResult" class="test-result"></span>
+          </div>
+          <label class="field">
+            <span>额外要求（可选，会附在每次请求末尾）</span>
+            <textarea id="llmExtraRules" rows="2" placeholder="例如：买来送朋友的游戏放到「联机」组；我不玩恐怖游戏，恐怖的单独放一组。"></textarea>
+          </label>
+          <details class="help">
+            <summary>高级：自定义提示词（改坏了可点「恢复默认」）</summary>
+            <label class="field">
+              <span>系统提示词</span>
+              <textarea id="llmSystemPrompt" rows="10"></textarea>
+            </label>
+            <label class="field">
+              <span>用户提示词模板（必须保留 <code>{{groups}}</code> 和 <code>{{games}}</code> 两个占位符）</span>
+              <textarea id="llmUserTemplate" rows="6"></textarea>
+            </label>
+            <button id="btnRestorePrompts" class="btn btn-sm" type="button">恢复默认提示词</button>
+          </details>
+        </div>
+
+        <div id="rulesArea" hidden>
+          <label class="field">
+            <span>相似度门槛（0–1，默认 0.10；越高越容易建议新分组）</span>
+            <input id="rulesMinScore" type="number" min="0" max="1" step="0.01" value="0.1">
+          </label>
+          <p class="field-hint">规则引擎用 Steam 商店的类型 + SteamSpy 标签，和你每个分组里时长最高的 6 款游戏比相似度；没有明显相似的组时，会按主要类型/标签提议新分组。不花钱，但效果不如大模型。</p>
+        </div>
+      </div>
+
+      <div class="set-card">
+        <h3>3. 扫描与提示</h3>
+        <div class="three-col">
+          <label class="field">
+            <span>每轮「首次审视」上限</span>
+            <input id="scanGrouped" type="number" min="0" max="500" step="1" value="20">
+          </label>
+          <label class="field">
+            <span>大模型每批游戏数</span>
+            <input id="scanBatch" type="number" min="5" max="40" step="1" value="20">
+          </label>
+          <label class="field">
+            <span>每轮抓取资料上限</span>
+            <input id="scanMeta" type="number" min="0" max="200" step="1" value="36">
+          </label>
+        </div>
+        <p class="field-hint">「首次审视」有上限是为了避免某次扫描一次冒出几百张卡片；本轮排不下的会顺延，并在「首次审视」页底部提示。新游戏不受此上限影响。</p>
+        <label class="field">
+          <span>忽略的分组名（逗号分隔；名字叫这些的分组不参与判断，也不算「已分组」）</span>
+          <input id="ignoreCollections" type="text" placeholder="收藏夹, 已隐藏" autocomplete="off">
+        </label>
+      </div>
+
+      <div class="set-card">
+        <h3>4. 数据</h3>
+        <p class="field-hint">记录保存在本机 <code>data/db.json</code>。「首次建议」记录决定了一款已分组的游戏是否还会被提示。</p>
+        <div class="field-row wrap">
+          <button id="btnResetGrouped" class="btn btn-sm" type="button">清除「首次审视」记录</button>
+          <button id="btnResetAll" class="btn btn-sm btn-danger" type="button">清空全部建议与历史</button>
+        </div>
+        <p class="field-hint">清除「首次审视」记录：所有已分组游戏会在后续扫描中重新被提示一次。清空全部：包括新游戏的已有建议也会重新生成。</p>
+        <div class="ignored-block">
+          <h4>已忽略的游戏（<span id="ignoredCount">0</span> 款）</h4>
+          <p class="field-hint">Steam API 返回的是账户许可证列表，已从库里移除但许可证未撤销的测试版 / 试玩版仍会出现；忽略后不再为它们生成建议，也不计入待分组和总览。点「取消忽略」可恢复。</p>
+          <div id="ignoredList" class="ignored-list"></div>
+        </div>
+        <p class="field-hint" id="localInfo"></p>
+      </div>
+
+      <div class="set-card">
+        <h3>5. 家庭共享库（可选）</h3>
+        <p class="field-hint">Steam Web API Key 只能读到你自己拥有的游戏，读不到家庭成员共享给你的游戏。填了下面的令牌后，扫描时会一并读取 Steam 家庭组共享库：未分组的家庭库游戏会出现在「新游戏」，已分组的会进入「分组总览」和「首次审视」，卡片上标「家庭库」。</p>
+        <label class="field">
+          <span>家庭库访问令牌 access_token</span>
+          <input id="familyToken" type="password" placeholder="eyJ 开头的长串（来自 steamLoginSecure Cookie）" autocomplete="off">
+        </label>
+        <div class="field-row">
+          <button id="btnTestFamily" class="btn btn-sm" type="button">测试家庭库令牌</button>
+          <span id="familyTestResult" class="test-result"></span>
+        </div>
+        <p class="field-hint" id="familyInfo"></p>
+        <details class="help">
+          <summary>怎么拿到令牌？过期了怎么办？</summary>
+          <ol>
+            <li>用浏览器打开 <a href="https://store.steampowered.com" target="_blank" rel="noreferrer">store.steampowered.com</a>，登录与 Steam 客户端同一个账号。</li>
+            <li>按 F12 打开开发者工具 → <b>Application（应用）</b> → <b>Cookies</b> → <b>https://store.steampowered.com</b>。</li>
+            <li>找到名为 <code>steamLoginSecure</code> 的一行，值形如 <code>7656119…||eyJ…</code>；复制 <code>||</code> 后面以 <code>eyJ</code> 开头的整段，粘贴到上面。</li>
+            <li>令牌大约 24 小时过期。过期后扫描会沿用上次缓存的家庭库名单（页面顶部会提示）；回这里换一个新令牌，保存后再扫描即可刷新。</li>
+          </ol>
+        </details>
+      </div>
+    </div>
+  </section>
+</main>
+
+<datalist id="groupList"></datalist>
+
+<div id="steamModal" class="modal" hidden>
+  <div class="modal-card">
+    <h2>需要先完全退出 Steam</h2>
+    <p>Steam 运行时，本地分组数据库正在被它占用，读出来的数据可能不完整。请按下面步骤操作：</p>
+    <ol>
+      <li>看屏幕右下角系统托盘（可能在 <code>^</code> 折叠区里），右键 Steam 图标 →「退出」；</li>
+      <li>等几秒，确认 Steam 窗口和托盘图标都消失了；</li>
+      <li>点下面「重新检查」，通过后会自动继续刚才的扫描。</li>
+    </ol>
+    <p class="modal-status"><span id="modalDot" class="dot dot-busy"></span><span id="modalStatusText">正在检测 Steam 状态…</span></p>
+    <div class="modal-actions">
+      <button id="btnRecheck" class="btn">重新检查</button>
+      <button id="btnCloseModal" class="btn">取消</button>
+    </div>
+  </div>
+</div>
+
+<div id="toast" class="toast" hidden></div>
+
+<script src="/app.js"></script>
+</body>
+</html>

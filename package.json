@@ -1,0 +1,17 @@
+{
+  "name": "steam-grouper",
+  "version": "1.0.0",
+  "description": "读取 Steam 本地库存与已有分组，为新游戏和首次出现的已分组游戏给出分组建议（只读，不写回 Steam）",
+  "type": "module",
+  "main": "server/index.js",
+  "scripts": {
+    "start": "node server/index.js",
+    "test": "node --test"
+  },
+  "keywords": [],
+  "author": "",
+  "license": "MIT",
+  "dependencies": {
+    "classic-level": "^3.0.0"
+  }
+}
