@@ -12,13 +12,13 @@
 
 ## 界面预览
 
-![待处理：未分组与可改的建议分组（演示数据）](docs/preview-pending.png)
+![待处理：未分组与可改的建议分组（演示数据）](docs/preview-pending-v2.png)
 
 | 待处理 · 已分组 · 待确认 | 分组总览：描述、组内游戏与按预期重新分类 |
 | --- | --- |
-| ![已分组 · 待确认](docs/preview-pending-grouped.png) | ![分组总览](docs/preview-overview.png) |
+| ![已分组 · 待确认](docs/preview-pending-grouped-v2.png) | ![分组总览](docs/preview-overview-v2.png) |
 
-![自动分组：规则与方案预览](docs/preview-auto.png)
+![自动分组：规则与方案预览](docs/preview-auto-v2.png)
 
 > 截图使用演示数据，不含个人库存与密钥。
 
