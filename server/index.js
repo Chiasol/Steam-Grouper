@@ -1,6 +1,7 @@
 import http from 'node:http';
 import fs from 'node:fs';
 import path from 'node:path';
+import crypto from 'node:crypto';
 import { spawn } from 'node:child_process';
 import { DATA_DIR, PUBLIC_DIR, ensureDataDir } from './paths.js';
 import { defaultConfig, validateConfigForSave, saveConfig, loadConfig, loadDb, saveDb } from './store.js';
@@ -10,7 +11,9 @@ import { isSteamRunning, testSteamConnection } from './steam.js';
 import { testFamilyConnection } from './family.js';
 import { callLLM } from './engine.js';
 import { startScan, resuggestAppid, ackAppid, ignoreAppid, unignoreAppid } from './scan.js';
-import { getJob } from './jobs.js';
+import { getJob, cancelJob } from './jobs.js';
+import { sanitizeConfigForExport, importConfigFromFile } from './config-io.js';
+import { estimateRegroup } from './estimate.js';
 import { startDescribeGroups, startAnalyzeGroup } from './overview.js';
 import { configureProxy, getProxyInfo } from './net.js';
 import { applySuggestions } from './apply.js';
@@ -22,10 +25,14 @@ import {
   restoreBackupToSteam,
   saveRegroupRules,
 } from './regroup.js';
+import { checkApiRequest } from './security.js';
 
 const HOST = '127.0.0.1';
 const BASE_PORT = Number(process.env.SG_PORT) || 5178;
 const RUNTIME_FILE = path.join(DATA_DIR, 'runtime.json');
+// 每次启动生成随机令牌：页面从 /api/state 取一次，之后所有写请求带 X-SG-Token；
+// 防止其它网页对本地端口发起跨站写入（采用建议、恢复备份、退出程序等）
+const API_TOKEN = crypto.randomBytes(24).toString('hex');
 
 /** 记录本次运行的地址，供启动器判断是否已在运行、找到实际端口（5178 被占时会顺延） */
 function writeRuntime(port) {
@@ -108,10 +115,14 @@ function sendError(res, e) {
 }
 
 async function handleApi(req, res, url) {
+  const guard = checkApiRequest({ method: req.method, headers: req.headers, token: API_TOKEN });
+  if (!guard.ok) {
+    return sendJson(res, guard.status, { ok: false, error: guard.error, code: guard.code });
+  }
   const route = `${req.method} ${url.pathname}`;
 
   if (route === 'GET /api/state') {
-    return sendJson(res, 200, { ...buildState(), dataDir: DATA_DIR });
+    return sendJson(res, 200, { ...buildState(), dataDir: DATA_DIR, csrfToken: API_TOKEN });
   }
 
   if (route === 'GET /api/defaults') {
@@ -140,14 +151,38 @@ async function handleApi(req, res, url) {
 
   if (route === 'POST /api/scan') {
     const body = await readJson(req);
-    const r = startScan(!!body.force);
+    const scanEst = buildState().estimate.scan;
+    const r = startScan(!!body.force, body.force ? scanEst.force : scanEst);
     return sendJson(res, 200, { ok: true, ...r });
+  }
+
+  if (route === 'POST /api/job/cancel') {
+    const body = await readJson(req);
+    try {
+      const r = cancelJob(body.jobId || '');
+      return sendJson(res, 200, { ok: true, ...r, job: getJob(r.jobId) });
+    } catch (e) {
+      return sendError(res, e);
+    }
   }
 
   if (route === 'GET /api/job') {
     const job = getJob(url.searchParams.get('id') || '');
     if (!job) return sendJson(res, 404, { ok: false, error: '任务不存在或已过期' });
     return sendJson(res, 200, { ok: true, job });
+  }
+
+  if (route === 'GET /api/settings/export') {
+    return sendJson(res, 200, sanitizeConfigForExport(loadConfig()));
+  }
+
+  if (route === 'POST /api/settings/import') {
+    const body = await readJson(req, 4 * 1024 * 1024);
+    const r = importConfigFromFile(body, loadConfig());
+    if (!r.ok) return sendJson(res, 400, { ok: false, error: r.errors.join('；'), code: 'BAD_CONFIG' });
+    const saved = saveConfig(r.config);
+    await configureProxy(saved.network && saved.network.proxy);
+    return sendJson(res, 200, { ok: true, message: r.message, state: buildState() });
   }
 
   if (route === 'POST /api/settings') {
@@ -288,7 +323,14 @@ async function handleApi(req, res, url) {
   if (route === 'POST /api/regroup/plan') {
     const body = await readJson(req);
     try {
-      const r = startRegroupPlan(body, buildState);
+      const st = buildState();
+      const rules = String(body && body.rules != null ? body.rules : '');
+      const est = estimateRegroup({
+        config: st.config,
+        gameCount: st.stats.owned + st.stats.family,
+        rules,
+      });
+      const r = startRegroupPlan(body, buildState, est);
       return sendJson(res, 200, { ok: true, ...r });
     } catch (e) {
       return sendError(res, e);

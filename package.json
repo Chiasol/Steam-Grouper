@@ -1,14 +1,21 @@
 {
   "name": "steam-grouper",
   "version": "1.0.0",
-  "description": "读取 Steam 本地库存与已有分组，预览后写入分组建议，并可按自定义规则重置并重新分组（写前自动备份）",
+  "description": "读取 Steam 本地库存与已有分组，预览后写入分组建议，并可按自定义规则重置并重新分组（写前自动备份、可单次撤销）",
   "type": "module",
   "main": "server/index.js",
   "scripts": {
     "start": "node server/index.js",
-    "test": "node --test"
+    "test": "node --test \"test/*.test.mjs\"",
+    "e2e": "node test/e2e-smoke.mjs"
   },
-  "keywords": [],
+  "keywords": [
+    "steam",
+    "steam-collections",
+    "game-organizer",
+    "nodejs",
+    "local-first"
+  ],
   "author": "",
   "license": "MIT",
   "dependencies": {

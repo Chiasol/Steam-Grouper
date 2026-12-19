@@ -53,6 +53,7 @@ export async function regroupPlanJob(job, { rules } = {}) {
     throw new UserError(`分组规则太长了（${ruleText.length} 字，最多 ${MAX_RULES_LENGTH} 字），请精简。`, 'RULES_TOO_LONG');
   }
 
+  job.throwIfCancelled();
   const config = loadConfig();
   validateRegroupConfig(config);
   const db = loadDb();
@@ -83,11 +84,13 @@ export async function regroupPlanJob(job, { rules } = {}) {
   const needMeta = library
     .filter((g) => !metaIsFresh(db.metaCache && db.metaCache[String(g.appid)]))
     .map((g) => g.appid);
+  job.throwIfCancelled();
   if (needMeta.length) {
     const budget = Math.max(0, Math.min(300, Number(config.regroup && config.regroup.metaBudget) || 80));
     job.update('meta', 5, `补全游戏资料（缺 ${needMeta.length} 款，本轮最多抓 ${Math.min(needMeta.length, budget)} 款）…`);
     const r = await ensureMetas(needMeta, db, {
       budget,
+      signal: job.signal,
       onProgress: (used, total) =>
         job.update(
           'meta',
@@ -103,6 +106,7 @@ export async function regroupPlanJob(job, { rules } = {}) {
     }
   }
 
+  job.throwIfCancelled();
   job.update('design', 20, '正在让大模型设计分组方案…');
   const configNow = loadConfig();
   const plan = await generateRegroupPlanData({
@@ -115,11 +119,13 @@ export async function regroupPlanJob(job, { rules } = {}) {
       const f = Math.max(0, Math.min(1, frac));
       job.update(f < 0.28 ? 'design' : 'assign', 20 + Math.floor(f * 76), msg);
     },
+    signal: job.signal,
   });
   if (isSteamRunning()) {
     extraWarnings.push('生成方案时检测到 Steam 正在运行：写入前请先从系统托盘完全退出 Steam。');
   }
   plan.warnings = [...extraWarnings, ...(plan.warnings || [])];
+  job.throwIfCancelled();
 
   const latest = loadDb();
   latest.regroupPlan = plan;
@@ -133,7 +139,7 @@ export async function regroupPlanJob(job, { rules } = {}) {
   );
 }
 
-export function startRegroupPlan(body, buildStateFn) {
+export function startRegroupPlan(body, buildStateFn, estimate = null) {
   const rules = String(body && body.rules != null ? body.rules : '').replace(/\r\n/g, '\n').trim();
   if (!rules) throw new UserError('请先写下你的分组规则，再生成方案。', 'NEED_RULES');
   if (rules.length > MAX_RULES_LENGTH) {
@@ -149,7 +155,7 @@ export function startRegroupPlan(body, buildStateFn) {
       job.state = buildStateFn();
       return msg;
     },
-    { ifBusy: 'reject' },
+    { ifBusy: 'reject', estimate },
   );
 }
 
@@ -197,6 +203,51 @@ function syncAfterFullReset(db, collections, now, planGroups = null) {
   }
 }
 
+/**
+ * 纯函数：对比重置前（Steam 实时分组）与方案，算出每款游戏要执行的改动，供「撤销这次重置」反做。
+ * 返回 { appid, name, type: 'move' | 'add' | 'remove', toGroup, fromGroups }
+ */
+export function buildRegroupChanges({ before = [], desired = [], games = {} } = {}) {
+  const beforeMap = new Map();
+  for (const c of before || []) {
+    for (const raw of c.appids || []) {
+      const id = Number(raw);
+      if (!Number.isFinite(id)) continue;
+      if (!beforeMap.has(id)) beforeMap.set(id, []);
+      if (!beforeMap.get(id).includes(c.name)) beforeMap.get(id).push(c.name);
+    }
+  }
+  const targetSet = new Set();
+  const changes = [];
+  for (const g of desired || []) {
+    for (const raw of g.appids || []) {
+      const appid = Number(raw);
+      if (!Number.isFinite(appid)) continue;
+      targetSet.add(appid);
+      const prev = beforeMap.get(appid) || [];
+      if (prev.length === 1 && prev[0] === g.name) continue;
+      changes.push({
+        appid,
+        name: (games && games[String(appid)] && games[String(appid)].name) || '',
+        type: prev.length ? 'move' : 'add',
+        toGroup: g.name,
+        fromGroups: prev.filter((n) => n !== g.name),
+      });
+    }
+  }
+  for (const [appid, prev] of beforeMap) {
+    if (targetSet.has(appid) || !prev.length) continue;
+    changes.push({
+      appid,
+      name: (games && games[String(appid)] && games[String(appid)].name) || '',
+      type: 'remove',
+      toGroup: '',
+      fromGroups: [...prev],
+    });
+  }
+  return changes;
+}
+
 /** 确认写入：重置现有自定义分组为方案中的分组（保留忽略名单里的分组） */
 export async function applyRegroupPlan({ planId } = {}) {
   if (isJobActive()) {
@@ -230,6 +281,13 @@ export async function applyRegroupPlan({ planId } = {}) {
     appids: g.members.map((m) => m.appid),
   }));
   const totalGames = desired.reduce((n, g) => n + g.appids.length, 0);
+  // 撤销这次重置所需：逐款改动 + 重置前的本地建议 / 首次审视 / 描述快照
+  const changes = buildRegroupChanges({ before: live.managed, desired, games: db.games });
+  const localUndo = {
+    suggestions: JSON.parse(JSON.stringify(db.suggestions || {})),
+    suggestedOnce: JSON.parse(JSON.stringify(db.suggestedOnce || {})),
+    groupProfiles: JSON.parse(JSON.stringify(db.groupProfiles || {})),
+  };
   const res = await writeSteamCollections({
     steamId64: config.steamId64,
     desired,
@@ -254,6 +312,8 @@ export async function applyRegroupPlan({ planId } = {}) {
     createdGroups: res.stats.created,
     updatedGroups: res.stats.updated,
     deletedGroups: res.stats.deleted,
+    changes,
+    localUndo,
   };
   db.applies = [entry, ...(Array.isArray(db.applies) ? db.applies : [])].slice(0, 30);
   saveDb(db);

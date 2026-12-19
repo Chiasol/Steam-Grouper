@@ -32,7 +32,15 @@ function topMembers(groupViews, ownedMap) {
  * 2) 模型仍不改口时，用标签/类型规则找最接近的现有分组，或按主要类型提议新分组；
  * 3) 连规则也无法判断时，保留原分组但降为低把握并提示手动确认。
  */
-async function repairLazyKeeps({ config, db, batch, parsed, groupsForPrompt, groupViews, ownedMap }) {
+function throwIfAborted(signal) {
+  if (signal && signal.aborted) {
+    const e = new Error('任务已取消');
+    e.code = 'CANCELLED';
+    throw e;
+  }
+}
+
+async function repairLazyKeeps({ config, db, batch, parsed, groupsForPrompt, groupViews, ownedMap, signal }) {
   const byId = new Map(batch.map((c) => [c.appid, c]));
   const violators = [];
   for (const [appid, r] of parsed) {
@@ -43,12 +51,15 @@ async function repairLazyKeeps({ config, db, batch, parsed, groupsForPrompt, gro
 
   let corrected = null;
   try {
-    const content = await callLLM(config.llm, { groups: groupsForPrompt, games: violators, note: CORRECTION_NOTE });
+    throwIfAborted(signal);
+    const content = await callLLM(config.llm, { groups: groupsForPrompt, games: violators, note: CORRECTION_NOTE, signal });
     corrected = parseSuggestionPayload(content, {
       appids: violators.map((c) => c.appid),
       groupNames: groupViews.map((g) => g.name),
     });
-  } catch {}
+  } catch (e) {
+    if (e && e.code === 'CANCELLED') throw e;
+  }
 
   const still = [];
   for (const c of violators) {
@@ -101,7 +112,7 @@ async function repairLazyKeeps({ config, db, batch, parsed, groupsForPrompt, gro
  * 校验「建议新分组」的组名是否沿用现有分组的命名规律（语言、大小写、词数、连接符）。
  * 不合规的单独带违规说明重问一次；重问仍不合规或失败时保留原名，避免丢失建议。
  */
-export async function repairNewGroupNames({ config, batch, parsed, groupsForPrompt, groupViews }) {
+export async function repairNewGroupNames({ config, batch, parsed, groupsForPrompt, groupViews, signal }) {
   const style = analyzeNamingStyle(groupViews.map((g) => g.name));
   const bad = [];
   for (const [appid, r] of parsed) {
@@ -121,12 +132,15 @@ export async function repairNewGroupNames({ config, batch, parsed, groupsForProm
 
   let corrected = null;
   try {
-    const content = await callLLM(config.llm, { groups: groupsForPrompt, games, note });
+    throwIfAborted(signal);
+    const content = await callLLM(config.llm, { groups: groupsForPrompt, games, note, signal });
     corrected = parseSuggestionPayload(content, {
       appids: games.map((c) => c.appid),
       groupNames: groupViews.map((g) => g.name),
     });
-  } catch {}
+  } catch (e) {
+    if (e && e.code === 'CANCELLED') throw e;
+  }
   if (!corrected) return;
 
   for (const b of bad) {
@@ -181,10 +195,11 @@ export function metaOrderFor(candidates, config, groupViews, ownedMap) {
  * 对 candidates 生成建议（元数据应已由 ensureMetas 补全到 db.metaCache）。
  * 返回 { results: Map<appid, suggestion>, errors: string[] }
  */
-export async function generateSuggestions({ config, db, candidates, groupViews, ownedMap, onProgress }) {
+export async function generateSuggestions({ config, db, candidates, groupViews, ownedMap, onProgress, signal }) {
   const results = new Map();
   const errors = [];
   if (!candidates || candidates.length === 0) return { results, errors };
+  throwIfAborted(signal);
 
   const metaOf = (id) => {
     const m = db.metaCache && db.metaCache[String(id)];
@@ -207,6 +222,7 @@ export async function generateSuggestions({ config, db, candidates, groupViews, 
     // 整轮扫描共用一个分配器：新分组名按现有编号/大小写规律补齐，同一主题跨批次也得到同一个组名
     const alloc = createGroupNameAllocator(groupViews.map((g) => g.name));
     for (let i = 0; i < batches.length; i++) {
+      throwIfAborted(signal);
       const batch = batches[i];
       // 每批单独构建分组摘要：把本批待判游戏从「代表示例」里排除，避免模型看到“它已经是示例”而默认保留
       const groupsForPrompt = buildGroupsForPrompt(
@@ -218,13 +234,16 @@ export async function generateSuggestions({ config, db, candidates, groupViews, 
       let parsed = null;
       let lastErr = null;
       for (let attempt = 0; attempt < 2 && !parsed; attempt++) {
+        throwIfAborted(signal);
         try {
-          const content = await callLLM(config.llm, { groups: groupsForPrompt, games: batch });
+          const content = await callLLM(config.llm, { groups: groupsForPrompt, games: batch, signal });
           parsed = parseSuggestionPayload(content, {
             appids: batch.map((c) => c.appid),
             groupNames: groupViews.map((g) => g.name),
           });
         } catch (e) {
+          if (e && e.code === 'CANCELLED') throw e;
+          if (signal && signal.aborted) throw Object.assign(new Error('任务已取消'), { code: 'CANCELLED' });
           lastErr = e;
         }
       }
@@ -232,8 +251,8 @@ export async function generateSuggestions({ config, db, candidates, groupViews, 
         errors.push(`第 ${i + 1}/${batches.length} 批生成失败：${lastErr ? lastErr.message : '未知错误'}`);
         continue;
       }
-      await repairLazyKeeps({ config, db, batch, parsed, groupsForPrompt, groupViews, ownedMap });
-      await repairNewGroupNames({ config, batch, parsed, groupsForPrompt, groupViews });
+      await repairLazyKeeps({ config, db, batch, parsed, groupsForPrompt, groupViews, ownedMap, signal });
+      await repairNewGroupNames({ config, batch, parsed, groupsForPrompt, groupViews, signal });
       for (const c of batch) {
         const r = parsed.get(c.appid);
         if (!r) continue;

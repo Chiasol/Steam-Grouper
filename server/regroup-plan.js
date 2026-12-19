@@ -331,7 +331,16 @@ export async function generateRegroupPlanData({
   liveState = null,
   callChatFn = callChat,
   onProgress = () => {},
+  signal = null,
 } = {}) {
+  const checkAbort = () => {
+    if (signal && signal.aborted) {
+      const e = new Error('任务已取消');
+      e.code = 'CANCELLED';
+      throw e;
+    }
+  };
+  checkAbort();
   const library = libraryForRegroup(db);
   if (!library.length) {
     throw new UserError('库存里没有可分组的游戏。请先扫描一次，并确认 Steam 连接正常。', 'EMPTY_LIBRARY');
@@ -362,14 +371,17 @@ export async function generateRegroupPlanData({
   let lastErr = null;
   const minGroups = library.length >= 8 ? 2 : 1;
   for (let attempt = 0; attempt < 2 && !groups; attempt++) {
+    checkAbort();
     let content;
     try {
       content = await callChatFn(llm, {
         system: REGROUP_DESIGN_SYSTEM_PROMPT,
         user: basePrompt + (note ? `\n\n【上一轮的问题，请修正】\n${note}` : ''),
         temperature: 0.3,
+        signal,
       });
     } catch (e) {
+      if (e && e.code === 'CANCELLED') throw e;
       lastErr = e;
       note = `上一次请求失败：${e.message}`;
       continue;
@@ -421,6 +433,7 @@ export async function generateRegroupPlanData({
   async function assignGames(games, { allowBlank = true, phaseFrom = 0, phaseTo = 1, label = '' } = {}) {
     const batches = chunk(games, batchSize);
     for (let i = 0; i < batches.length; i++) {
+      checkAbort();
       const batch = batches[i];
       if (label) {
         const frac = phaseFrom + (phaseTo - phaseFrom) * (batches.length ? i / batches.length : 0);
@@ -430,6 +443,7 @@ export async function generateRegroupPlanData({
       let lastBatchErr = null;
       let askNote = '';
       for (let attempt = 0; attempt < 2 && pending.length; attempt++) {
+        checkAbort();
         const names = groups.map((g) => g.name);
         let content;
         try {
@@ -444,8 +458,10 @@ export async function generateRegroupPlanData({
               note: askNote,
             }),
             temperature: 0.2,
+            signal,
           });
         } catch (e) {
+          if (e && e.code === 'CANCELLED') throw e;
           lastBatchErr = e;
           askNote = `上一次请求失败（${e.message}），请重试本批游戏。`;
           continue;
@@ -497,6 +513,7 @@ export async function generateRegroupPlanData({
     let extra = [];
     let extraNote = '';
     for (let attempt = 0; attempt < 2; attempt++) {
+      checkAbort();
       let content;
       try {
         content = await callChatFn(llm, {
@@ -510,6 +527,7 @@ export async function generateRegroupPlanData({
             note: extraNote,
           }),
           temperature: 0.3,
+          signal,
         });
         const parsed = parseDesignPayload(content);
         const currentNames = groups.map((g) => g.name);
@@ -533,6 +551,7 @@ export async function generateRegroupPlanData({
         extra = numberDesignGroups(candidates, namingNames, rules, nextSeriesSerial(groups));
         break;
       } catch (e) {
+        if (e && e.code === 'CANCELLED') throw e;
         extraNote = `上一次输出无法解析（${e.message}），请只输出符合格式的 JSON。`;
       }
     }

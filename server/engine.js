@@ -33,7 +33,7 @@ export function buildGamesText(games) {
 }
 
 /** 底层 OpenAI 兼容 /chat/completions 调用，返回助手回复的纯文本 */
-export async function callChat(llm, { system, user, temperature, timeoutMs }) {
+export async function callChat(llm, { system, user, temperature, timeoutMs, signal } = {}) {
   const base = String((llm && llm.baseUrl) || '').trim().replace(/\/+$/, '');
   if (!base) throw new Error('未填写大模型接口地址（Base URL）');
   if (!llm || !llm.model) throw new Error('未填写模型名称');
@@ -53,12 +53,28 @@ export async function callChat(llm, { system, user, temperature, timeoutMs }) {
     messages,
   };
 
-  const res = await fetch(`${base}/chat/completions`, {
-    method: 'POST',
-    headers,
-    body: JSON.stringify(body),
-    signal: AbortSignal.timeout(Number(timeoutMs) || Number(llm.timeoutMs) || 120000),
-  });
+  const timeout = AbortSignal.timeout(Number(timeoutMs) || Number(llm.timeoutMs) || 120000);
+  let combined = timeout;
+  if (signal) {
+    if (typeof AbortSignal.any === 'function') combined = AbortSignal.any([signal, timeout]);
+    else combined = signal;
+  }
+  let res;
+  try {
+    res = await fetch(`${base}/chat/completions`, {
+      method: 'POST',
+      headers,
+      body: JSON.stringify(body),
+      signal: combined,
+    });
+  } catch (e) {
+    if (signal && signal.aborted) {
+      const err = new Error('任务已取消');
+      err.code = 'CANCELLED';
+      throw err;
+    }
+    throw e;
+  }
   const text = await res.text();
   if (!res.ok) {
     throw new Error(`大模型接口返回 ${res.status}：${text.slice(0, 300)}`);
@@ -77,7 +93,7 @@ export async function callChat(llm, { system, user, temperature, timeoutMs }) {
 }
 
 /** 调用分类建议的大模型接口（使用用户可自定义的提示词） */
-export async function callLLM(llm, { groups, games, note }) {
+export async function callLLM(llm, { groups, games, note, signal }) {
   const system = (llm.systemPrompt || '').trim() || DEFAULT_SYSTEM_PROMPT;
   const template = (llm.userPromptTemplate || '').trim() || DEFAULT_USER_TEMPLATE;
 
@@ -93,7 +109,7 @@ export async function callLLM(llm, { groups, games, note }) {
   if (note && String(note).trim()) {
     userContent += `\n\n【补充要求】\n${String(note).trim()}`;
   }
-  return callChat(llm, { system, user: userContent });
+  return callChat(llm, { system, user: userContent, signal });
 }
 
 /** 从带代码块或前后废话的回复里抠出 JSON 并解析 */

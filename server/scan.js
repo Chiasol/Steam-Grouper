@@ -11,7 +11,7 @@ import { ensureRemovedNames } from './appnames.js';
 
 export { UserError };
 
-export function startScan(force = false) {
+export function startScan(force = false, estimate = null) {
   return runJob(
     'scan',
     async (job) => {
@@ -19,7 +19,7 @@ export function startScan(force = false) {
       await performScan(job, { force: !!force });
       return '扫描完成';
     },
-    { ifBusy: 'reuse' },
+    { ifBusy: 'reuse', estimate },
   );
 }
 
@@ -28,6 +28,7 @@ function nowIso() {
 }
 
 async function performScan(job, { force }) {
+  job.throwIfCancelled();
   const config = loadConfig();
 
   job.update('check', 3, '检查 Steam 是否正在运行…');
@@ -56,6 +57,7 @@ async function performScan(job, { force }) {
   const db = loadDb();
   const fam = await loadFamilyForScan(config, db, { ownedIds: new Set(owned.map((g) => Number(g.appid))) });
 
+  job.throwIfCancelled();
   job.update('plan', 35, '比对库存与现有分组…');
   db.games = {};
   for (const g of owned) db.games[String(g.appid)] = { name: g.name, playtime: g.playtime };
@@ -114,6 +116,7 @@ async function performScan(job, { force }) {
     }
   }
 
+  job.throwIfCancelled();
   const engineSig = engineSignature(config);
   const sig = collectionSignature(
     plan.groupViews.map((g) => g.name),
@@ -140,6 +143,7 @@ async function performScan(job, { force }) {
     job.update('meta', 42, '补全游戏资料（商店类型/标签）…');
     const r = await ensureMetas(metaOrder, db, {
       budget: config.scan.metaPerRun,
+      signal: job.signal,
       onProgress: (used, budget) =>
         job.update('meta', 42 + Math.floor((used / Math.max(1, budget)) * 28), `补全游戏资料（本轮 ${used}/${budget}，已缓存的不计）…`),
     });
@@ -147,6 +151,7 @@ async function performScan(job, { force }) {
     metaTruncated = r.truncated;
   }
 
+  job.throwIfCancelled();
   job.update('suggest', 72, '生成分组建议…');
   const { results, errors } = await generateSuggestions({
     config,
@@ -154,12 +159,14 @@ async function performScan(job, { force }) {
     candidates: toGenerate,
     groupViews: plan.groupViews,
     ownedMap,
+    signal: job.signal,
     onProgress: (i, n) => {
       const total = Math.max(1, n || 1);
       job.update('suggest', 72 + Math.floor(((Math.min(i + 1, total)) / total) * 22), `正在用${config.engine === 'llm' ? '大模型' : '标签规则'}生成建议（第 ${Math.min(i + 1, total)}/${total} 批）…`);
     },
   });
 
+  job.throwIfCancelled();
   const now = nowIso();
   let generated = 0;
   let failed = 0;

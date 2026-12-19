@@ -1,0 +1,485 @@
+/**
+ * 端到端冒烟测试（真实 HTTP 服务 + 假 Steam 目录 + 无头 Edge/Chrome）：
+ *   1) 页面加载、待处理两块卡片与调用量粗估渲染，无脚本错误
+ *   2) 改卡片上的建议分组后「采用并写入」→ Steam 分组写入改过的组名 → 只撤销这次 → 恢复
+ *   3) 按规则重置方案预览 → 确认写入 → 「只撤销这次重置」→ 分组与本地记录恢复
+ *   4) 静态资源 / 模块加载正常；取消按钮空闲时隐藏
+ * 运行：npm run e2e（没有可用浏览器时跳过并退出 0）
+ */
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { spawn } from 'node:child_process';
+import http from 'node:http';
+import { fileURLToPath } from 'node:url';
+
+const ROOT_DIR = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
+const TMP = fs.mkdtempSync(path.join(os.tmpdir(), 'sg-e2e-'));
+const DATA = path.join(TMP, 'data');
+const STEAM = path.join(TMP, 'Steam');
+const ACCOUNT = '52079950';
+const STEAM_ID = '76561198012345678';
+const CLOUD = path.join(STEAM, 'userdata', ACCOUNT, 'config', 'cloudstorage');
+fs.mkdirSync(DATA, { recursive: true });
+fs.mkdirSync(CLOUD, { recursive: true });
+process.env.SG_DATA_DIR = DATA;
+process.env.SG_STEAM_PATH = STEAM;
+process.env.SG_ALLOW_STEAM_RUNNING = '1';
+
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+function fail(msg) {
+  console.error('E2E 失败：' + msg);
+  throw new Error(msg);
+}
+function assert(cond, msg) {
+  if (!cond) fail(msg);
+}
+
+/* ---------- 假 Steam 数据 ---------- */
+function collPair(id, name, added, version = 1) {
+  const key = `user-collections.${id}`;
+  return [
+    key,
+    {
+      key,
+      timestamp: 100,
+      value: JSON.stringify({ id, name, added, removed: [] }),
+      version: String(version),
+      conflictResolutionMethod: 'custom',
+      strMethodId: 'union-collections',
+    },
+  ];
+}
+fs.writeFileSync(
+  path.join(CLOUD, 'cloud-storage-namespace-1.json'),
+  JSON.stringify([
+    collPair('favorite', '收藏夹', [999], 1),
+    collPair('uc-g1', 'G1', [1, 2], 2),
+    collPair('uc-g2', 'G2', [3], 3),
+  ]),
+);
+fs.writeFileSync(path.join(CLOUD, 'cloud-storage-namespace-1.modified.json'), '[]');
+fs.writeFileSync(path.join(CLOUD, 'cloud-storage-namespaces.json'), JSON.stringify([[1, '10']]));
+
+const now = new Date().toISOString();
+fs.writeFileSync(
+  path.join(DATA, 'config.json'),
+  JSON.stringify({
+    steamId64: STEAM_ID,
+    steamApiKey: 'test-key',
+    engine: 'llm',
+    llm: { baseUrl: 'http://127.0.0.1:1/v1', model: 'fake-model', apiKey: '', extraRules: '' },
+    ignoreCollections: ['收藏夹', '已隐藏'],
+    scan: { groupedPerRun: 20, batchSize: 20, metaPerRun: 36 },
+    regroup: { rules: '', batchSize: 24, metaBudget: 80 },
+    network: { proxy: 'direct' },
+  }),
+);
+const sugg = (appid, name, mode, group, isNewGroup = false) => ({
+  appid,
+  name,
+  mode,
+  group,
+  isNewGroup,
+  confidence: 'high',
+  reason: '测试建议：' + group,
+  engine: 'llm',
+  createdAt: now,
+});
+fs.writeFileSync(
+  path.join(DATA, 'db.json'),
+  JSON.stringify({
+    version: 1,
+    games: {
+      1: { name: 'Alpha', playtime: 600 },
+      2: { name: 'Beta', playtime: 500 },
+      3: { name: 'Gamma', playtime: 400 },
+      4: { name: 'Delta', playtime: 300 },
+      5: { name: 'Epsilon', playtime: 200 },
+      6: { name: 'Zeta', playtime: 100 },
+    },
+    groups: [
+      { name: 'G1', appids: [1, 2] },
+      { name: 'G2', appids: [3] },
+    ],
+    lastScanAt: now,
+    suggestions: {
+      1: sugg(1, 'Alpha', 'grouped', 'G2'),
+      2: sugg(2, 'Beta', 'grouped', 'G1'),
+      4: sugg(4, 'Delta', 'new', 'G2'),
+      5: sugg(5, 'Epsilon', 'new', 'Fresh', true),
+    },
+    suggestedOnce: {},
+    ignoredGames: {},
+    metaCache: {},
+    groupProfiles: {},
+    runs: [],
+    warnings: [],
+  }),
+);
+
+/* ---------- 定位浏览器 ---------- */
+function findBrowser() {
+  const cands =
+    process.platform === 'win32'
+      ? [
+          process.env.SG_BROWSER_PATH,
+          path.join(process.env['ProgramFiles(x86)'] || 'C:\\Program Files (x86)', 'Microsoft', 'Edge', 'Application', 'msedge.exe'),
+          path.join(process.env.ProgramFiles || 'C:\\Program Files', 'Microsoft', 'Edge', 'Application', 'msedge.exe'),
+          path.join(process.env.ProgramFiles || 'C:\\Program Files', 'Google', 'Chrome', 'Application', 'chrome.exe'),
+        ]
+      : ['/usr/bin/google-chrome', '/usr/bin/chromium', '/usr/bin/chromium-browser', '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome'];
+  return cands.find((p) => p && fs.existsSync(p));
+}
+
+/* ---------- 启动服务 ---------- */
+const PORT = 5391;
+const BASE = `http://127.0.0.1:${PORT}`;
+const server = spawn(process.execPath, ['server/index.js'], {
+  cwd: ROOT_DIR,
+  env: { ...process.env, SG_DATA_DIR: DATA, SG_STEAM_PATH: STEAM, SG_ALLOW_STEAM_RUNNING: '1', SG_NO_OPEN: '1', SG_PORT: String(PORT) },
+  stdio: ['ignore', 'pipe', 'pipe'],
+});
+let serverLog = '';
+server.stdout.on('data', (d) => (serverLog += d));
+server.stderr.on('data', (d) => (serverLog += d));
+
+let browserProc = null;
+let cdp = null;
+
+async function cleanup() {
+  try {
+    if (cdp) cdp.ws.close();
+  } catch {}
+  try {
+    browserProc && browserProc.kill();
+  } catch {}
+  try {
+    server.kill();
+  } catch {}
+  await sleep(300);
+  try {
+    fs.rmSync(TMP, { recursive: true, force: true });
+  } catch {}
+}
+
+async function waitFor(fn, { timeout = 15000, interval = 150, label = '条件' } = {}) {
+  const start = Date.now();
+  let lastErr = null;
+  while (Date.now() - start < timeout) {
+    try {
+      const v = await fn();
+      if (v) return v;
+    } catch (e) {
+      lastErr = e;
+    }
+    await sleep(interval);
+  }
+  fail(`等待超时：${label}${lastErr ? `（${lastErr.message}）` : ''}`);
+}
+
+/* ---------- 极简 CDP 客户端（Node 22 自带 WebSocket） ---------- */
+class CDP {
+  constructor(ws) {
+    this.ws = ws;
+    this.seq = 0;
+    this.pending = new Map();
+    this.handlers = new Map();
+    ws.addEventListener('message', (ev) => {
+      const msg = JSON.parse(String(ev.data));
+      if (msg.id && this.pending.has(msg.id)) {
+        const { resolve, reject } = this.pending.get(msg.id);
+        this.pending.delete(msg.id);
+        if (msg.error) reject(new Error(msg.error.message));
+        else resolve(msg.result);
+      } else if (msg.method) {
+        for (const fn of this.handlers.get(msg.method) || []) fn(msg.params);
+      }
+    });
+  }
+  send(method, params = {}) {
+    const id = ++this.seq;
+    return new Promise((resolve, reject) => {
+      this.pending.set(id, { resolve, reject });
+      this.ws.send(JSON.stringify({ id, method, params }));
+      setTimeout(() => {
+        if (this.pending.has(id)) {
+          this.pending.delete(id);
+          reject(new Error(`CDP 超时：${method}`));
+        }
+      }, 15000);
+    });
+  }
+  on(method, fn) {
+    if (!this.handlers.has(method)) this.handlers.set(method, []);
+    this.handlers.get(method).push(fn);
+  }
+  async eval(expression) {
+    const r = await this.send('Runtime.evaluate', { expression, awaitPromise: true, returnByValue: true });
+    if (r.exceptionDetails) {
+      fail('页面脚本异常：' + (r.exceptionDetails.exception?.description || r.exceptionDetails.text) + ' @ ' + expression.slice(0, 80));
+    }
+    return r.result.value;
+  }
+}
+
+const pageErrors = [];
+
+async function connectBrowser() {
+  const exe = findBrowser();
+  if (!exe) return false;
+  const dbgPort = 9300 + Math.floor(Math.random() * 500);
+  const profile = path.join(TMP, 'browser-profile');
+  browserProc = spawn(
+    exe,
+    [
+      '--headless=new',
+      `--remote-debugging-port=${dbgPort}`,
+      `--user-data-dir=${profile}`,
+      '--no-first-run',
+      '--no-default-browser-check',
+      '--disable-gpu',
+      '--disable-extensions',
+      '--window-size=1280,1000',
+      'about:blank',
+    ],
+    { stdio: 'ignore' },
+  );
+  const list = await waitFor(
+    async () => {
+      const r = await fetch(`http://127.0.0.1:${dbgPort}/json/list`);
+      const arr = await r.json();
+      return arr.find((t) => t.type === 'page') || null;
+    },
+    { timeout: 20000, label: '浏览器调试端口' },
+  );
+  const ws = new WebSocket(list.webSocketDebuggerUrl);
+  await new Promise((res, rej) => {
+    ws.addEventListener('open', res, { once: true });
+    ws.addEventListener('error', () => rej(new Error('WebSocket 连接失败')), { once: true });
+  });
+  cdp = new CDP(ws);
+  await cdp.send('Page.enable');
+  await cdp.send('Runtime.enable');
+  await cdp.send('Log.enable');
+  cdp.on('Page.javascriptDialogOpening', () => {
+    cdp.send('Page.handleJavaScriptDialog', { accept: true }).catch(() => {});
+  });
+  cdp.on('Runtime.exceptionThrown', (p) => {
+    pageErrors.push(p.exceptionDetails?.exception?.description || p.exceptionDetails?.text || 'exception');
+  });
+  cdp.on('Log.entryAdded', (p) => {
+    // 忽略封面图等网络资源加载失败（无外网时会大量出现），只关心脚本 / 页面自身错误
+    if (!p.entry || p.entry.level !== 'error' || p.entry.source === 'network') return;
+    if (/Failed to load resource/i.test(p.entry.text || '')) return;
+    pageErrors.push('log: ' + p.entry.text);
+  });
+  return true;
+}
+
+/* ---------- 主流程 ---------- */
+const regroupMod = await import('../server/regroup.js');
+const writeMod = await import('../server/steam-write.js');
+const storeMod = await import('../server/store.js');
+const fmtMod = await import('../server/collection-format.js');
+const { BACKUP_FILES } = await import('../server/backups.js');
+
+function steamCollections() {
+  const pairs = fmtMod.parseNamespacePairs(fs.readFileSync(path.join(CLOUD, BACKUP_FILES.main), 'utf8'));
+  return fmtMod
+    .extractEditableCollections(pairs)
+    .map((c) => `${c.name}:${c.appids.join(',')}`)
+    .sort()
+    .join('|');
+}
+
+let exitCode = 0;
+try {
+  await waitFor(() => fetch(`${BASE}/api/state`).then((r) => r.ok).catch(() => false), { label: '本地服务启动' });
+  const st0 = await fetch(`${BASE}/api/state`).then((r) => r.json());
+  assert(typeof st0.csrfToken === 'string' && st0.csrfToken.length >= 16, 'state 应返回 csrfToken');
+  assert(st0.estimate && st0.estimate.scan && st0.estimate.regroup, 'state 应返回调用量粗估');
+  // 待处理 6 款里 4 款已有建议（Alpha/Beta/Delta/Epsilon），Zeta 与 Gamma 还没有 → 2 款、1 批
+  assert(st0.estimate.scan.calls === 1 && st0.estimate.scan.games === 2, `粗估应只计没有建议的 2 款待处理游戏，实际 ${JSON.stringify(st0.estimate.scan)}`);
+
+  // 本地接口防护
+  const noTok = await fetch(`${BASE}/api/apply/suggestions`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ appids: [1] }),
+  });
+  assert(noTok.status === 403 && (await noTok.json()).code === 'BAD_TOKEN', '缺少 X-SG-Token 的写请求应被 403 拒绝');
+  const badOrigin = await fetch(`${BASE}/api/apply/suggestions`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', Origin: 'http://evil.example', 'X-SG-Token': st0.csrfToken },
+    body: JSON.stringify({ appids: [1] }),
+  });
+  assert(badOrigin.status === 403 && (await badOrigin.json()).code === 'BAD_ORIGIN', '跨站 Origin 的写请求应被拒绝');
+  // fetch 不允许改 Host，这里用 http.request 模拟 DNS rebinding 的 Host 头
+  const badHost = await new Promise((resolve, reject) => {
+    const req = http.request(
+      { host: '127.0.0.1', port: PORT, path: '/api/state', method: 'GET', headers: { Host: 'evil.example:5391' } },
+      (res) => {
+        let body = '';
+        res.on('data', (c) => (body += c));
+        res.on('end', () => {
+          try {
+            resolve({ status: res.statusCode, json: JSON.parse(body) });
+          } catch {
+            resolve({ status: res.statusCode, json: {} });
+          }
+        });
+      },
+    );
+    req.on('error', reject);
+    req.end();
+  });
+  assert(badHost.status === 403 && badHost.json.code === 'BAD_HOST', '非本机 Host 应被 403 BAD_HOST 拒绝');
+  const exported = await fetch(`${BASE}/api/settings/export`).then((r) => r.json());
+  assert(exported.format === 'steam-grouper-settings' && exported.config.steamId64 === '' && exported.config.llm.apiKey === '', '导出设置应清空密钥与 SteamID64');
+  const imported = await fetch(`${BASE}/api/settings/import`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', 'X-SG-Token': st0.csrfToken },
+    body: JSON.stringify({ ...exported, config: { ...exported.config, scan: { ...exported.config.scan, groupedPerRun: 15 } } }),
+  }).then((r) => r.json());
+  assert(imported.ok === true, '导入设置应成功');
+  assert(imported.state.config.scan.groupedPerRun === 15 && imported.state.config.steamId64 === STEAM_ID, '导入应覆盖非密钥设置并保留 SteamID64');
+  // 恢复原值，避免影响后续断言
+  await fetch(`${BASE}/api/settings/import`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', 'X-SG-Token': st0.csrfToken },
+    body: JSON.stringify(exported),
+  });
+
+  const hasBrowser = await connectBrowser();
+  if (!hasBrowser) {
+    console.log('E2E 跳过浏览器部分：未找到 Edge / Chrome（接口冒烟已通过）');
+  } else {
+    await cdp.send('Page.navigate', { url: `${BASE}/` });
+    const ready = await waitFor(
+      async () =>
+        (await cdp.eval(`document.querySelectorAll('#listNew .card').length`)) >= 2 &&
+        (await cdp.eval(`document.querySelectorAll('#listGrouped .card').length`)) >= 2,
+      { label: '待处理卡片渲染' },
+    );
+    assert(ready, '卡片未渲染');
+    const summary = await cdp.eval(`({
+      badge: document.querySelector('#badgePending').textContent,
+      est: document.querySelector('#scanEstimate').textContent,
+      cancelHidden: document.querySelector('#btnCancelJob').hidden,
+      pickHidden: document.querySelector('#btnApplyPickedNew').hidden,
+      noSuggText: document.querySelectorAll('#listNew .card[data-appid="6"] .sugg-empty').length,
+      groupedKeepChip: [...document.querySelectorAll('#listGrouped .card[data-appid="2"] .chip')].some(c => c.textContent.includes('保留当前分组')),
+    })`);
+    assert(summary.badge === '6', `待处理角标应为 6（3 新游戏 + 3 首次审视），实际 ${summary.badge}`);
+    assert(summary.est.includes('1 次模型调用'), `页面应显示调用量粗估，实际：${summary.est}`);
+    assert(summary.cancelHidden === true, '空闲时取消任务按钮应隐藏');
+    assert(summary.pickHidden === true, '未勾选时「采用所选」应隐藏');
+    assert(summary.noSuggText === 1, '没有建议的新游戏应显示占位提示');
+    assert(summary.groupedKeepChip === true, '首次审视应标注「建议保留当前分组」');
+
+    // --- 1) 改卡片上的分组后单条采用并写入 ---
+    await cdp.eval(`(() => {
+      const el = document.querySelector('#grp-4');
+      el.value = 'Custom Group';
+      el.dispatchEvent(new Event('input', { bubbles: true }));
+      const card = document.querySelector('#listNew .card[data-appid="4"]');
+      card.querySelector('[data-act="apply"]').click();
+    })()`);
+    await waitFor(async () => steamCollections() === 'Custom Group:4|G1:1,2|G2:3', { label: '采用（改过组名）写入 Steam' });
+    await waitFor(async () => (await cdp.eval(`!!(document.querySelector('#toast') && !document.querySelector('#toast').hidden && document.querySelector('#toast').textContent.includes('已写入 Steam'))`)), { label: '写入完成提示' });
+    const afterApply = await cdp.eval(`({
+      newCards: [...document.querySelectorAll('#listNew .card')].map(c => c.dataset.appid),
+      toast: document.querySelector('#toast').textContent,
+    })`);
+    assert(!afterApply.newCards.includes('4'), '采用后的游戏应离开待处理列表');
+    assert(afterApply.toast.includes('Custom Group'), `写入提示应包含新建分组名：${afterApply.toast}`);
+
+    // 只撤销这次采用（记录与备份页）
+    await cdp.eval(`document.querySelector('.tab[data-tab="history"]').click()`);
+    const undoLabel = await waitFor(async () => cdp.eval(`(document.querySelector('#backupList [data-undo-apply]') || {}).textContent || ''`), { label: '备份行的撤销按钮' });
+    assert(undoLabel.includes('只撤销这次'), `备份行应显示「只撤销这次」，实际：${undoLabel}`);
+    await cdp.eval(`document.querySelector('#backupList [data-undo-apply]').click()`);
+    await waitFor(async () => steamCollections() === 'G1:1,2|G2:3', { label: '只撤销这次采用后恢复分组' });
+    await waitFor(async () => (await cdp.eval(`document.querySelector('#listNew .card[data-appid="4"]') !== null`)), { label: '撤销后卡片回到待办' });
+
+    // --- 2) 按规则重置方案：预览 → 写入 → 只撤销这次重置 ---
+    const dbNow = storeMod.loadDb();
+    const live = writeMod.readManagedCollections({ steamId64: STEAM_ID, preserveNames: ['收藏夹', '已隐藏'] });
+    const plan = {
+      id: 'e2e-plan-1',
+      createdAt: new Date().toISOString(),
+      rules: 'E2E 测试规则：按玩法分两组',
+      librarySig: regroupMod.librarySignature(dbNow),
+      baseSig: live.baseSig,
+      groups: [
+        { name: 'Action', description: '动作', members: [{ appid: 1, name: 'Alpha' }, { appid: 4, name: 'Delta' }] },
+        { name: 'Puzzle', description: '解谜', members: [{ appid: 2, name: 'Beta' }, { appid: 3, name: 'Gamma' }] },
+      ],
+      stats: { totalGames: 4, groupCount: 2, createdGroups: ['Action', 'Puzzle'], reusedGroups: [], deletedGroups: ['G1', 'G2'] },
+    };
+    dbNow.regroupPlan = plan;
+    storeMod.saveDb(dbNow);
+    await cdp.eval(`location.reload()`);
+    // 等状态真正加载完（角标渲染出来）再操作，避免刷新瞬间点标签页
+    await waitFor(async () => (await cdp.eval(`document.querySelector('#badgePending').textContent === '6'`)), { label: '页面重新加载并完成状态渲染' });
+    await cdp.eval(`document.querySelector('.tab[data-tab="auto"]').click()`);
+    const planVisible = await waitFor(async () => cdp.eval(`!!document.querySelector('#regroupPlanArea [data-plan="apply"]')`), { label: '方案预览渲染' });
+    assert(planVisible, '方案预览未渲染');
+    const regroupEst = await cdp.eval(`document.querySelector('#regroupEstimate').textContent`);
+    assert(regroupEst.includes('次模型调用'), `自动分组页应显示调用量粗估，实际：${regroupEst}`);
+    await cdp.eval(`document.querySelector('#regroupPlanArea [data-plan="apply"]').click()`);
+    await waitFor(async () => steamCollections() === 'Action:1,4|Puzzle:2,3', { label: '按规则重置写入 Steam' });
+    await cdp.eval(`document.querySelector('.tab[data-tab="history"]').click()`);
+    const regroupUndoLabel = await waitFor(
+      async () => cdp.eval(`(document.querySelector('#backupList [data-undo-apply]') || {}).textContent || ''`),
+      { label: '重置后的撤销按钮' },
+    );
+    assert(regroupUndoLabel.includes('只撤销这次重置'), `重置后备份行应显示「只撤销这次重置」，实际：${regroupUndoLabel}`);
+    const applyRow = await cdp.eval(`document.querySelector('#applyHistory').textContent`);
+    assert(applyRow.includes('按规则重置'), '写入记录应显示按规则重置');
+    await cdp.eval(`document.querySelector('#backupList [data-undo-apply]').click()`);
+    await waitFor(async () => steamCollections() === 'G1:1,2|G2:3', { label: '只撤销重置后恢复分组' });
+    try {
+      await waitFor(async () => (await cdp.eval(`!!document.querySelector('#listNew .card[data-appid="4"]')`)), { label: '撤销重置后卡片回到待办', timeout: 5000 });
+    } catch (e) {
+      const dbg = await cdp.eval(`fetch('/api/state').then(r => r.json()).then(s => ({
+        newIds: s.pendingNew.map(x => x.appid),
+        groupedIds: s.pendingGrouped.map(x => x.appid),
+        has4: !!s.pendingNew.find(x => x.appid === 4),
+        sug4: s.pendingNew.find(x => x.appid === 4) && s.pendingNew.find(x => x.appid === 4).suggestion,
+        toast: document.querySelector('#toast').textContent,
+        domCount: document.querySelectorAll('#listNew .card').length,
+      }))`);
+      console.error('DEBUG after undo regroup:', JSON.stringify(dbg));
+      throw e;
+    }
+    const afterUndo = await cdp.eval(`({
+      newCards: [...document.querySelectorAll('#listNew .card')].map(c => c.dataset.appid),
+      toast: document.querySelector('#toast').textContent,
+    })`);
+    assert(afterUndo.newCards.includes('4'), '撤销重置后，原来的新游戏建议应回到待办');
+    assert(afterUndo.toast.includes('已撤销这次按规则重置') || afterUndo.toast.includes('已撤销'), `撤销提示：${afterUndo.toast}`);
+
+    // --- 3) 模块拆分后各标签页与设置页可正常切换，无脚本错误 ---
+    for (const tab of ['pending', 'overview', 'auto', 'history', 'settings']) {
+      await cdp.eval(`document.querySelector('.tab[data-tab="${tab}"]').click()`);
+    }
+    const settingsOk = await cdp.eval(`({
+      steamIdFilled: document.querySelector('#steamId64').value === '${STEAM_ID}',
+      hasExport: !!document.querySelector('#btnExportSettings'),
+      hasImport: !!document.querySelector('#btnImportSettings'),
+    })`);
+    assert(settingsOk.steamIdFilled && settingsOk.hasExport && settingsOk.hasImport, '设置页应正常填充并包含导出/导入按钮');
+    assert(pageErrors.length === 0, '页面出现脚本错误：\n' + pageErrors.join('\n'));
+    console.log('E2E 全部通过：页面渲染、改分组采用并撤销、规则重置与撤销重置、接口防护、设置导出导入');
+  }
+} catch (e) {
+  exitCode = 1;
+  console.error(e && e.stack ? e.stack : e);
+  if (serverLog) console.error('--- 服务日志 ---\n' + serverLog);
+  if (pageErrors.length) console.error('--- 页面错误 ---\n' + pageErrors.join('\n'));
+} finally {
+  await cleanup();
+  process.exit(exitCode);
+}

@@ -73,12 +73,17 @@ export function metaIsFresh(entry) {
  * 按顺序补全缺失的资料，最多消耗 budget 次网络抓取。
  * 返回 { used, truncated }：used 为本轮实际抓取数，truncated 表示还有未补全的。
  */
-export async function ensureMetas(appids, db, { budget = 30, onProgress } = {}) {
+export async function ensureMetas(appids, db, { budget = 30, onProgress, signal } = {}) {
   const unique = [...new Set(appids.map(Number).filter((n) => Number.isFinite(n)))];
   if (!db.metaCache) db.metaCache = {};
   let used = 0;
   let truncated = false;
   for (const appid of unique) {
+    if (signal && signal.aborted) {
+      const e = new Error('任务已取消');
+      e.code = 'CANCELLED';
+      throw e;
+    }
     const key = String(appid);
     const cached = db.metaCache[key];
     if (metaIsFresh(cached)) continue;
@@ -89,6 +94,11 @@ export async function ensureMetas(appids, db, { budget = 30, onProgress } = {}) 
     used++;
     onProgress?.(used, budget);
     const m = await fetchGameMeta(appid);
+    if (signal && signal.aborted) {
+      const e = new Error('任务已取消');
+      e.code = 'CANCELLED';
+      throw e;
+    }
     if (m) db.metaCache[key] = { ...m, fetchedAt: Date.now() };
     else db.metaCache[key] = { tags: [], genres: [], desc: '', failed: true, fetchedAt: Date.now() };
     if (used < budget) await sleep(950); // 对商店接口温和一些

@@ -259,8 +259,11 @@ if ($activeUrl) {
 }
 
 New-Item -ItemType Directory -Force -Path $dataDir | Out-Null
-Remove-Item -LiteralPath $outLog -Force
-Remove-Item -LiteralPath $errLog -Force
+# 日志滚动：只保留上一次运行的日志（launcher.prev*.log），避免日志越积越大
+$prevOut = Join-Path $dataDir 'launcher.prev.log'
+$prevErr = Join-Path $dataDir 'launcher.prev.err.log'
+if (Test-Path -LiteralPath $outLog) { Copy-Item -LiteralPath $outLog -Destination $prevOut -Force; Remove-Item -LiteralPath $outLog -Force }
+if (Test-Path -LiteralPath $errLog) { Copy-Item -LiteralPath $errLog -Destination $prevErr -Force; Remove-Item -LiteralPath $errLog -Force }
 Remove-WebMarks
 
 $node = Find-Node

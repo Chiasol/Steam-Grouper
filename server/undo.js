@@ -151,24 +151,35 @@ export async function undoApply({ applyId = '', backupId = '' } = {}) {
     throw new UserError('找不到这次写入记录（可能已被清理），请刷新「记录与备份」页后再试。', 'NOT_FOUND');
   }
   const { entry, index } = hit;
-  if (entry.kind !== 'suggestions') {
+  if (entry.kind !== 'suggestions' && entry.kind !== 'regroup') {
     throw new UserError(
-      '只有「采用建议」可以只撤销那一次；「按规则重置」「恢复备份」「撤销采用」请用「整体回退到这份备份」。',
+      '只有「采用建议」与「按规则重置」可以只撤销那一次；「恢复备份」「撤销写入」请用「整体回退到这份备份」。',
       'NOT_UNDOABLE',
     );
   }
   if (entry.undone) {
-    throw new UserError('这次采用已经撤销过了。', 'ALREADY_UNDONE');
+    throw new UserError(
+      entry.kind === 'regroup' ? '这次重置已经撤销过了。' : '这次采用已经撤销过了。',
+      'ALREADY_UNDONE',
+    );
   }
 
   const newer = list.slice(0, index).filter(Boolean);
-  if (newer.some((a) => a.kind === 'restore' || a.kind === 'regroup')) {
+  if (entry.kind === 'regroup') {
+    const newerSteam = newer.filter((a) => ['restore', 'regroup', 'suggestions', 'undo'].includes(a.kind));
+    if (newerSteam.length) {
+      throw new UserError(
+        '这次按规则重置之后又做过写入 / 撤销 / 恢复操作，分组已经不是重置后的状态，无法只撤销这一次；请改用「整体回退」。',
+        'NOT_UNDOABLE',
+      );
+    }
+  } else if (newer.some((a) => a.kind === 'restore' || a.kind === 'regroup')) {
     throw new UserError(
       '这次采用之后又做过「按规则重置」或「恢复备份」，整组已经被重写，无法只撤销那一次；请改用整体回退，或重新生成建议后再处理。',
       'NOT_UNDOABLE',
     );
   }
-  const legacy = !Array.isArray(entry.changes);
+  const legacy = entry.kind === 'suggestions' && !Array.isArray(entry.changes);
   if (legacy && newer.some((a) => a.kind !== 'suggestions')) {
     // 旧记录没有逐条改动，只能靠相邻备份推断；中间夹着撤销会让推断失准
     throw new UserError(
@@ -182,9 +193,14 @@ export async function undoApply({ applyId = '', backupId = '' } = {}) {
     for (const id of touchedAppids(a)) newerTouched.add(id);
   }
 
-  const changes = legacy ? legacyChanges(entry, { steamId64: config.steamId64, preserveNames }) : entry.changes.slice();
-  const localUndo = Array.isArray(entry.localUndo) ? entry.localUndo : [];
-  if (!changes.length && !localUndo.length) {
+  const changes = legacy ? legacyChanges(entry, { steamId64: config.steamId64, preserveNames }) : (entry.changes || []).slice();
+  const rawLocalUndo = entry.localUndo;
+  const regroupSnapshot =
+    entry.kind === 'regroup' && rawLocalUndo && !Array.isArray(rawLocalUndo) && typeof rawLocalUndo === 'object'
+      ? rawLocalUndo
+      : null;
+  const localUndo = Array.isArray(rawLocalUndo) ? rawLocalUndo : [];
+  if (!changes.length && !localUndo.length && !regroupSnapshot) {
     throw new UserError(
       legacy
         ? '这条旧写入记录缺少撤销所需的信息，也没有可用来推断改动的相邻备份；请改用整体回退到这份备份。'
@@ -205,6 +221,28 @@ export async function undoApply({ applyId = '', backupId = '' } = {}) {
     const name = ch.name || '';
     if (newerTouched.has(appid)) {
       skipped.push({ appid, name, toGroup: ch.toGroup, why: 'later' });
+      continue;
+    }
+    if (ch.type === 'remove' || !ch.toGroup) {
+      // 重置时被移出所有分组的游戏（例如后来被忽略的）：恢复回原分组
+      let touched = false;
+      for (const from of Array.isArray(ch.fromGroups) ? ch.fromGroups : []) {
+        if (!from) continue;
+        let g = working.find((c) => c.name === from);
+        const fresh = !g;
+        if (!g) {
+          g = { id: null, name: from, appids: new Set() };
+          working.push(g);
+        }
+        if (!g.appids.has(appid)) {
+          g.appids.add(appid);
+          restoredGroups.add(from);
+          touched = true;
+        } else if (fresh) {
+          // 创建了空组但游戏已在其中，不算改动
+        }
+      }
+      if (touched) reverted.push({ appid, name, toGroup: '', fromGroups: [...(ch.fromGroups || [])] });
       continue;
     }
     const target = working.find((c) => c.name === ch.toGroup);
@@ -237,12 +275,14 @@ export async function undoApply({ applyId = '', backupId = '' } = {}) {
   }
 
   let writeResult = null;
-  if (reverted.length) {
+  if (reverted.length || removedGroups.length) {
     const desired = working.map((c) => ({ id: c.id || undefined, name: c.name, appids: [...c.appids] }));
     const reason =
-      reverted.length === 1 && reverted[0].name
-        ? `撤销采用：《${reverted[0].name}》移出「${reverted[0].toGroup}」`
-        : `撤销采用：${reverted.length} 款游戏移回原分组`;
+      entry.kind === 'regroup'
+        ? `撤销按规则重置：${reverted.length} 款游戏恢复重置前的分组`
+        : reverted.length === 1 && reverted[0].name
+          ? `撤销采用：《${reverted[0].name}》移出「${reverted[0].toGroup}」`
+          : `撤销采用：${reverted.length} 款游戏移回原分组`;
     writeResult = await writeSteamCollections({
       steamId64: config.steamId64,
       desired,
@@ -256,13 +296,25 @@ export async function undoApply({ applyId = '', backupId = '' } = {}) {
     db.collectionsUserId = steamId64ToAccountId(config.steamId64) || db.collectionsUserId || '';
   }
 
-  // 本地记录：那次归档掉的建议回到待办
+  // 本地记录：那次归档掉的建议回到待办；按规则重置则还原重置前的建议 / 首次审视 / 描述快照
   if (!db.suggestions) db.suggestions = {};
   if (!db.suggestedOnce) db.suggestedOnce = {};
   const now = nowIso();
   const revertedIds = new Set(reverted.map((r) => r.appid));
   const restoredLocal = [];
-  if (legacy) {
+  if (entry.kind === 'regroup') {
+    if (regroupSnapshot) {
+      db.suggestions = regroupSnapshot.suggestions && typeof regroupSnapshot.suggestions === 'object' ? regroupSnapshot.suggestions : {};
+      db.suggestedOnce =
+        regroupSnapshot.suggestedOnce && typeof regroupSnapshot.suggestedOnce === 'object' ? regroupSnapshot.suggestedOnce : {};
+      db.groupProfiles =
+        regroupSnapshot.groupProfiles && typeof regroupSnapshot.groupProfiles === 'object' ? regroupSnapshot.groupProfiles : {};
+    } else {
+      db.suggestions = {};
+      db.suggestedOnce = {};
+      db.groupProfiles = {};
+    }
+  } else if (legacy) {
     for (const appid of revertedIds) {
       if (newerTouched.has(appid)) continue;
       delete db.suggestedOnce[String(appid)];
@@ -285,8 +337,19 @@ export async function undoApply({ applyId = '', backupId = '' } = {}) {
 
   const undoId = crypto.randomUUID().slice(0, 8);
   const parts = [];
-  if (reverted.length) {
-    const toNames = [...new Set(reverted.map((r) => `「${r.toGroup}」`))];
+  if (entry.kind === 'regroup') {
+    if (reverted.length) {
+      parts.push(`已撤销这次按规则重置：${reverted.length} 款游戏恢复重置前的分组`);
+      if (removedGroups.length) parts.push(`空掉的临时分组已删除：${removedGroups.join('、')}`);
+    } else {
+      parts.push('已撤销这次按规则重置：Steam 分组无需改动');
+    }
+    if (regroupSnapshot) parts.push('本地建议、首次审视记录与分组描述已还原');
+    if (skipped.length) {
+      parts.push(`${skipped.length} 款因之后的操作已改动而跳过：${skipped.map((s) => s.name || `#${s.appid}`).join('、')}`);
+    }
+  } else if (reverted.length) {
+    const toNames = [...new Set(reverted.map((r) => `「${r.toGroup}」`).filter((x) => x !== '「」'))];
     parts.push(
       `已撤销这次采用：${reverted.length} 款移出${toNames.slice(0, 2).join('')}${toNames.length > 2 ? '等' : ''}并恢复原分组` +
         (restoredGroups.size ? `（恢复分组：${[...restoredGroups].join('、')}）` : ''),
@@ -295,7 +358,7 @@ export async function undoApply({ applyId = '', backupId = '' } = {}) {
   } else if (!changes.length) {
     parts.push('已撤销：这次只归档了「保留当前分组」建议，Steam 未改动');
   }
-  if (skipped.length) {
+  if (entry.kind !== 'regroup' && skipped.length) {
     parts.push(`${skipped.length} 款因之后的操作已改动而跳过：${skipped.map((s) => s.name || `#${s.appid}`).join('、')}`);
   }
   if (restoredLocal.length) {
@@ -310,7 +373,7 @@ export async function undoApply({ applyId = '', backupId = '' } = {}) {
   } else if (writeResult && writeResult.backup) {
     parts.push(`撤销前的分组已备份（${writeResult.backup.id}）`);
   }
-  const summary = parts.join('；') || '已撤销这次采用';
+  const summary = parts.join('；') || (entry.kind === 'regroup' ? '已撤销这次按规则重置' : '已撤销这次采用');
 
   entry.undone = {
     at: now,

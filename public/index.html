@@ -25,7 +25,10 @@
 <div id="scanBar" class="scanbar" hidden>
   <div class="scanbar-top">
     <span id="scanText">准备中…</span>
-    <span id="scanPct">0%</span>
+    <span class="scanbar-right">
+      <span id="scanPct">0%</span>
+      <button id="btnCancelJob" class="btn btn-sm" type="button" hidden title="中止当前扫描 / 分析 / 生成方案任务（已完成的进度会保留）">取消任务</button>
+    </span>
   </div>
   <div class="scanbar-track"><div id="scanFill" class="scanbar-fill"></div></div>
 </div>
@@ -39,11 +42,11 @@
   <div id="warnBanner" class="banner" hidden></div>
 
   <section class="stats">
-    <button class="stat stat-accent stat-link" type="button" data-jump="new" title="查看「新游戏」">
+    <button class="stat stat-accent stat-link" type="button" data-jump="pending-new" title="查看「待处理 → 未分组的新游戏」">
       <span class="stat-num" id="statNew">–</span>
-      <span class="stat-label">新游戏 · 待分组（优先处理）</span>
+      <span class="stat-label">新游戏 · 未分组（优先处理）</span>
     </button>
-    <button class="stat stat-link" type="button" data-jump="grouped" title="查看「首次审视」">
+    <button class="stat stat-link" type="button" data-jump="pending-grouped" title="查看「待处理 → 已分组 · 首次审视」">
       <span class="stat-num" id="statGrouped">–</span>
       <span class="stat-label">已分组 · 首次审视（只提一次）</span>
     </button>
@@ -58,43 +61,56 @@
   </section>
 
   <nav class="tabs">
-    <button class="tab active" data-tab="new">新游戏 <span class="badge" id="badgeNew">0</span></button>
-    <button class="tab" data-tab="grouped">首次审视 <span class="badge" id="badgeGrouped">0</span></button>
+    <button class="tab active" data-tab="pending">待处理 <span class="badge" id="badgePending">0</span></button>
     <button class="tab" data-tab="overview">分组总览 <span class="badge" id="badgeOverview">0</span></button>
     <button class="tab" data-tab="auto">自动分组</button>
     <button class="tab" data-tab="history">记录与备份</button>
     <button class="tab" data-tab="settings">设置</button>
   </nav>
 
-  <!-- 新游戏 -->
-  <section id="panel-new" class="panel">
+  <!-- 待处理（未分组新游戏 + 已分组首次审视合并在一页） -->
+  <section id="panel-pending" class="panel">
     <div class="panel-head">
       <div>
-        <h2>新游戏（不在任何分组里）</h2>
-        <p class="hint">这些游戏每轮扫描都会出现，直到你采用建议或把它们分进分组。带「家庭库」标签的是 Steam 家庭组共享给你的游戏（需在「设置 → 家庭共享库」填令牌才会读取）。<br>点卡片上的「采用并写入」即可自动新建分组/把游戏加进去，不用再回 Steam 手动拖拽；也可以点右上角「全部采用并写入」。写入前会自动备份，可在「记录与备份」页恢复。<br>Steam API 按账户的许可证列表返回游戏：已从库里移除、但许可证没有撤销的测试版 / 试玩版也会被返回。确认不想再看到的，点卡片上的「忽略」，之后不再为它生成建议，可在「设置 → 已忽略的游戏」里恢复。</p>
+        <h2>待处理游戏</h2>
+        <p class="hint">所有等你决定的游戏都在这一页，分两块：<b>未分组的新游戏</b>（不在任何分组里，每轮扫描都会出现直到被分组或忽略）和<b>已分组 · 首次审视</b>（已在分组里但从未被建议过，只提示一次，确认保留或换组后归档）。初次导入库存时，没有分组的游戏会落在第一块，已有 Steam 分组的游戏落在第二块；两块可以分别处理，不用切页面。<br>卡片上的建议分组可以直接改：改成现有分组名或新分组名后再点「采用」即可按你改的组写入；也可以勾选卡片左下角的「选择」，用每块右上角的「采用所选（N）」只处理挑出来的几款。写入前会自动备份，可在「记录与备份」页恢复或只撤销某一次写入。</p>
       </div>
       <div class="panel-actions">
-        <button id="btnApplyAllNew" class="btn" type="button" title="把「新游戏」里所有已有建议一次写入 Steam（自动新建分组并备份）">全部采用并写入</button>
-        <button id="btnForceScan" class="btn" title="重新扫描并忽略已有缓存，全部重新生成">全部重新生成</button>
+        <span id="scanEstimate" class="field-hint est-note"></span>
+        <button id="btnForceScan" class="btn" type="button" title="重新扫描并忽略已有缓存，全部重新生成">全部重新生成</button>
       </div>
     </div>
     <div id="groupsSummary" class="groups-summary"></div>
-    <div id="listNew" class="cards"></div>
-  </section>
 
-  <!-- 首次审视 -->
-  <section id="panel-grouped" class="panel" hidden>
-    <div class="panel-head">
-      <div>
-        <h2>已分组 · 首次审视</h2>
-        <p class="hint">这些游戏已经在现有分组里，但从未被建议过，所以只提示一次：确认「保留当前分组」或改到更合适的组。当前分组不贴切时（例如只是临时堆放的杂项组），建议会给出最接近的现有分组或提议新分组，而不是默认保留。<br>点卡片上的「采用并移动」会直接写入 Steam（从原分组移出并加入目标组，新分组会自动创建）；「采用（保留）」只归档、不改 Steam；也可以点右上角「全部采用建议」。看过、处理完后建议归档，之后不会再出现；不点的话它会一直留在这里（不会重复生成或重复扣费）。</p>
+    <div id="secNew" class="pending-block">
+      <div class="pending-head">
+        <div>
+          <h3>未分组的新游戏 <span class="chip" id="countNew">0</span></h3>
+          <p class="hint">不在任何分组里的游戏（含家庭共享库，带「家庭库」标签）。点卡片上的「采用并写入」即可自动新建分组 / 把游戏加进去，不用回 Steam 手动拖拽；也可以点右侧「全部采用并写入」。<br>Steam API 按账户的许可证列表返回游戏：已从库里移除、但许可证没有撤销的测试版 / 试玩版也会被返回，不想再看到的点卡片上的「忽略」，之后不再为它生成建议（可在「设置 → 已忽略的游戏」里恢复）。</p>
+        </div>
+        <div class="panel-actions">
+          <button id="btnApplyPickedNew" class="btn" type="button" hidden title="只写入卡片左下角勾选的那些游戏（按卡片上改过的分组）">采用所选（0）</button>
+          <button id="btnApplyAllNew" class="btn" type="button" title="把「未分组的新游戏」里所有已有建议一次写入 Steam（自动新建分组并备份）">全部采用并写入</button>
+        </div>
       </div>
-      <div class="panel-actions">
-        <button id="btnApplyAllGrouped" class="btn" type="button" title="采用本页所有已有建议：保留的归档，换组的写入 Steam">全部采用建议</button>
-      </div>
+      <div id="listNew" class="cards"></div>
     </div>
-    <div id="listGrouped" class="cards"></div>
-    <p id="deferredNote" class="hint deferred-note" hidden></p>
+
+    <div id="secGrouped" class="pending-block">
+      <div class="pending-head">
+        <div>
+          <h3>已分组 · 首次审视 <span class="chip" id="countGrouped">0</span></h3>
+          <p class="hint">已经在现有分组里、但从未被建议过的游戏，只提示一次：确认「保留当前分组」或改到更合适的组。当前分组不贴切时（例如只是临时堆放的杂项组），建议会给出最接近的现有分组或提议新分组，而不是默认保留。<br>「采用并移动」会写入 Steam（从原分组移出并加入目标组，新分组自动创建）；「采用（保留）」只归档、不改 Steam；「全部采用建议」一次处理本块所有已有建议；「仅归档保留项」只把建议保留当前分组的归档，不改 Steam 也不处理换组项。处理完归档后不再出现；不点的话会一直留在这里（不会重复生成或重复扣费）。</p>
+        </div>
+        <div class="panel-actions">
+          <button id="btnApplyPickedGrouped" class="btn" type="button" hidden title="只处理卡片左下角勾选的那些游戏（保留的归档，换组的写入 Steam）">采用所选（0）</button>
+          <button id="btnArchiveAllKeeps" class="btn" type="button" title="只把建议「保留当前分组」的游戏归档，不改 Steam、不处理换组项">仅归档保留项</button>
+          <button id="btnApplyAllGrouped" class="btn" type="button" title="采用本块所有已有建议：保留的归档，换组的写入 Steam">全部采用建议</button>
+        </div>
+      </div>
+      <div id="listGrouped" class="cards"></div>
+      <p id="deferredNote" class="hint deferred-note" hidden></p>
+    </div>
   </section>
 
   <!-- 分组总览 -->
@@ -129,6 +145,7 @@
           <button id="btnRegroupPlan" class="btn btn-primary" type="button">生成分组方案</button>
           <span id="rulesStatus" class="field-hint"></span>
         </div>
+        <p id="regroupEstimate" class="field-hint est-note"></p>
         <details class="help">
           <summary>规则怎么写？生成方案会怎么执行？</summary>
           <ul>
@@ -356,6 +373,16 @@
         <p class="field-hint">清除「首次审视」记录：所有已分组游戏会在后续扫描中重新被提示一次。清空全部：包括新游戏的已有建议也会重新生成。</p>
         <p class="field-hint" id="localInfo"></p>
       </div>
+
+      <div class="set-card">
+        <h3>7. 导出 / 导入设置</h3>
+        <p class="field-hint">换电脑或重装时用来迁移设置。导出文件<b>不包含</b> SteamID64、Steam API Key、大模型 API Key、家庭库令牌；导入时这些字段为空会保留当前已填的值，其余设置按文件覆盖；不会改动本地 Steam 分组与记录。导入后按需重新点「保存设置」之前请先核对一遍。</p>
+        <div class="field-row wrap">
+          <button id="btnExportSettings" class="btn btn-sm" type="button" title="下载当前设置（已清空密钥与个人标识）">导出设置</button>
+          <button id="btnImportSettings" class="btn btn-sm" type="button" title="选择之前导出的设置文件，合并覆盖到当前设置">导入设置…</button>
+          <input id="importFile" type="file" accept=".json,application/json" hidden>
+        </div>
+      </div>
     </div>
   </section>
 </main>
@@ -381,6 +408,6 @@
 
 <div id="toast" class="toast" hidden></div>
 
-<script src="/app.js"></script>
+<script type="module" src="/js/main.js"></script>
 </body>
 </html>

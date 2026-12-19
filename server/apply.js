@@ -41,16 +41,24 @@ function suggestionFor(db, appid, mode) {
 }
 
 /** 纯函数：根据当前待办与建议，算出需要执行的操作（不读写磁盘） */
-export function buildSuggestionOps({ pendingNew = [], pendingGrouped = [], suggestions = {}, appids = null, scope = '' } = {}) {
+export function buildSuggestionOps({
+  pendingNew = [],
+  pendingGrouped = [],
+  suggestions = {},
+  appids = null,
+  scope = '',
+  overrides = {},
+} = {}) {
   const wantedIds =
     Array.isArray(appids) && appids.length
       ? new Set(appids.map((n) => Number(n)).filter((n) => Number.isFinite(n) && n > 0))
       : null;
 
   let items = [];
+  const keepsOnly = scope === 'grouped-keeps';
   if (scope === 'new') {
     items = pendingNew.map((it) => ({ it, mode: 'new' }));
-  } else if (scope === 'grouped') {
+  } else if (scope === 'grouped' || keepsOnly) {
     items = pendingGrouped.map((it) => ({ it, mode: 'grouped' }));
   } else if (wantedIds) {
     for (const id of wantedIds) {
@@ -70,9 +78,16 @@ export function buildSuggestionOps({ pendingNew = [], pendingGrouped = [], sugge
   const keeps = [];
   const missingSuggestion = [];
   for (const { it, mode } of items) {
-    const s = suggestionFor({ suggestions }, it.appid, mode);
+    let s = suggestionFor({ suggestions }, it.appid, mode);
     if (!s) {
       missingSuggestion.push({ appid: it.appid, name: it.name });
+      continue;
+    }
+    const ov = overrides && overrides[String(it.appid)];
+    if (typeof ov === 'string' && ov.trim()) s = { ...s, group: ov.replace(/\s+/g, ' ').trim() };
+    if (keepsOnly) {
+      const cur = (it.currentGroups || []).map(String);
+      if (cur.includes(s.group)) keeps.push({ appid: it.appid, name: it.name, group: s.group });
       continue;
     }
     if (mode === 'new') {
@@ -102,10 +117,25 @@ export async function applySuggestions(body = {}) {
   const plan = loadPending(db, config);
 
   const scope = String(body.scope || '').trim();
-  const canScope = scope === 'new' || scope === 'grouped';
+  const canScope = scope === 'new' || scope === 'grouped' || scope === 'grouped-keeps';
   const appids = Array.isArray(body.appids) ? body.appids : body.appid != null ? [body.appid] : null;
   if (!canScope && (!appids || !appids.length)) {
     throw new UserError('请指定要采用的游戏或范围。', 'BAD_REQUEST');
+  }
+
+  // 页面上手动改过的目标分组（appid -> 组名）；未带的沿用已保存建议
+  const overrides = {};
+  if (body.overrides && typeof body.overrides === 'object' && !Array.isArray(body.overrides)) {
+    for (const [k, v] of Object.entries(body.overrides)) {
+      const id = Number(k);
+      if (!Number.isFinite(id) || id <= 0) continue;
+      const g = String(v == null ? '' : v)
+        .replace(/\s+/g, ' ')
+        .trim();
+      if (!g) throw new UserError('建议分组不能为空，请填一个分组名再采用。', 'BAD_GROUP_NAME');
+      if (g.length > 100) throw new UserError('分组名过长（最多 100 字）。', 'BAD_GROUP_NAME');
+      overrides[String(id)] = g;
+    }
   }
 
   const pendingNew = plan.newGames;
@@ -120,7 +150,8 @@ export async function applySuggestions(body = {}) {
       suggestions[key] = s;
       continue;
     }
-    const n = nameAlloc.normalize(s.group);
+    const raw = overrides[key] || s.group;
+    const n = nameAlloc.normalize(raw);
     suggestions[key] = { ...s, group: n.group, isNewGroup: n.isNewGroup };
   }
   const { ops, keeps, missingSuggestion } = buildSuggestionOps({
@@ -140,6 +171,9 @@ export async function applySuggestions(body = {}) {
     throw new UserError('这款游戏还没有可采用的建议，请先点「生成建议」或「重新生成」。', 'NO_SUGGESTION');
   }
   if (!ops.length && !keeps.length) {
+    if (scope === 'grouped-keeps') {
+      throw new UserError('「首次审视」里没有可归档的「保留当前分组」建议（可能都已处理，或建议都是换组 / 新分组）。', 'NO_SUGGESTION');
+    }
     const scopeLabel = scope === 'new' ? '「新游戏」' : '「首次审视」';
     throw new UserError(
       missingSuggestion.length

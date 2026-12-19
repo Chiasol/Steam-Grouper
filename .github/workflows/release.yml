@@ -1,0 +1,40 @@
+name: Release portable zip
+
+on:
+  push:
+    tags: ['v*']
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    runs-on: windows-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      # 便携包带上生产依赖，解压后首次启动不用联网安装（仍需本机有 Node.js 22+）
+      - run: npm ci --omit=dev
+      - name: 打包
+        shell: pwsh
+        run: |
+          $stage = "stage/steam-grouper"
+          New-Item -ItemType Directory -Force -Path $stage | Out-Null
+          Copy-Item server,public,docs,launcher.ps1,start.bat,README.md,package.json,package-lock.json,node_modules -Destination $stage -Recurse
+          Compress-Archive -Path $stage -DestinationPath steam-grouper-portable.zip -Force
+      - uses: actions/upload-artifact@v4
+        with:
+          name: steam-grouper-portable
+          path: steam-grouper-portable.zip
+      - name: 发布 Release
+        if: startsWith(github.ref, 'refs/tags/')
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release create ${{ github.ref_name }} steam-grouper-portable.zip --title "steam-grouper ${{ github.ref_name }}" --generate-notes

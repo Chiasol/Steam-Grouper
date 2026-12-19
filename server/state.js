@@ -6,6 +6,7 @@ import { buildOverview } from './overview.js';
 import { familyTokenInfo } from './family.js';
 import { getProxyInfo } from './net.js';
 import { createGroupNameAllocator } from './naming.js';
+import { estimateScan, estimateRegroup } from './estimate.js';
 
 function headerUrl(appid) {
   return `https://cdn.cloudflare.steamstatic.com/steam/apps/${appid}/header.jpg`;
@@ -73,11 +74,17 @@ export function buildState() {
   const famMeta = db.family && typeof db.family === 'object' ? db.family : null;
   const tok = familyTokenInfo(config.familyToken);
   const allApplies = Array.isArray(db.applies) ? db.applies : [];
-  // 能否「只撤销这一次采用」：新记录按 changes/localUndo 判断；旧记录有备份时由撤销逻辑按相邻备份推断
+  // 能否「只撤销这一次」：
+  // - 采用建议：新记录按 changes/localUndo 判断；旧记录有备份时由撤销逻辑按相邻备份推断
+  // - 按规则重置：新记录带 changes 与本地快照；旧记录没有，只能整体回退
   const isUndoable = (a) => {
-    if (!a || typeof a !== 'object' || a.kind !== 'suggestions' || a.undone) return false;
-    if (Array.isArray(a.changes)) return a.changes.length > 0 || (Number(a.kept) || 0) > 0;
-    return !!a.backupId;
+    if (!a || typeof a !== 'object' || a.undone) return false;
+    if (a.kind === 'suggestions') {
+      if (Array.isArray(a.changes)) return a.changes.length > 0 || (Number(a.kept) || 0) > 0;
+      return !!a.backupId;
+    }
+    if (a.kind === 'regroup') return Array.isArray(a.changes) && (a.changes.length > 0 || !!a.localUndo);
+    return false;
   };
   const applies = allApplies.slice(0, 20).map((a) => {
     if (!a || typeof a !== 'object') return a;
@@ -86,8 +93,27 @@ export function buildState() {
   });
   const backups = listSteamBackups().map((b) => {
     const linked = allApplies.find((a) => a && a.backupId === b.id && isUndoable(a));
-    return { ...b, undoApplyId: linked ? linked.id : '' };
+    return { ...b, undoApplyId: linked ? linked.id : '', undoApplyKind: linked ? linked.kind : '' };
   });
+
+  const ignoredCount = Object.keys(db.ignoredGames || {}).length;
+  const libraryCount = Math.max(0, Object.keys(db.games || {}).length - ignoredCount);
+  const scanBase = {
+    config,
+    pendingNew: plan.newGames,
+    pendingGrouped: plan.groupedThisRun,
+    suggestions: db.suggestions || {},
+  };
+  const scanEst = estimateScan({ ...scanBase, force: false });
+  const forceEst = estimateScan({ ...scanBase, force: true });
+  const regroupEst = estimateRegroup({ config, gameCount: libraryCount, rules: (config.regroup && config.regroup.rules) || '' });
+  const estimate = {
+    scan: {
+      ...scanEst,
+      force: { calls: forceEst.calls, tokens: forceEst.tokens, games: forceEst.games, note: forceEst.note },
+    },
+    regroup: regroupEst,
+  };
 
   return {
     ok: true,
@@ -138,6 +164,7 @@ export function buildState() {
     regroupPlan: db.regroupPlan && typeof db.regroupPlan === 'object' ? db.regroupPlan : null,
     applies,
     backups,
+    estimate,
     history: [...db.runs].slice(-30).reverse(),
     warnings: db.warnings || [],
     config,
