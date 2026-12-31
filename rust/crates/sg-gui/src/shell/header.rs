@@ -63,12 +63,15 @@ pub fn header<'a>(app: &'a App) -> Element<'a, Message> {
     }
 
     let scanning = app.job.is_some();
-    let scan_btn = btn(
-        if scanning { "正在处理…" } else { "扫描并生成建议" },
-        BtnKind::Primary,
-        if scanning || app.state.is_none() || app.loading { None } else { Some(Message::Scan(false)) },
-    );
-    right = right.push(scan_btn);
+    // 设置页只保留「保存设置」按钮，不再显示「扫描并生成建议」
+    if app.tab != Tab::Settings {
+        let scan_btn = btn(
+            if scanning { "正在处理…" } else { "扫描并生成建议" },
+            BtnKind::Primary,
+            if scanning || app.state.is_none() || app.loading { None } else { Some(Message::Scan(false)) },
+        );
+        right = right.push(scan_btn);
+    }
 
     let title_col = Column::new()
         .spacing(3)

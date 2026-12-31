@@ -294,7 +294,10 @@ fn patch_config(base: &Config, patch: &Value) -> Config {
     if let Some(arr) = p.get("ignoreCollections").and_then(|v| v.as_array()) {
         let mut seen = Vec::new();
         for v in arr {
-            let s = v.to_string().trim().to_string();
+            // 只接受字符串条目：旧版误用 `v.to_string()` 会把名称再包一层 JSON 引号，
+            // 每保存一次就多一层转义（收藏夹 → "收藏夹" → "\"收藏夹\"" → …）。
+            let Some(raw) = v.as_str() else { continue };
+            let s = sanitize_ignore_entry(raw);
             if !s.is_empty() && !seen.contains(&s) {
                 seen.push(s);
             }
@@ -320,6 +323,49 @@ fn patch_config(base: &Config, patch: &Value) -> Config {
     // 3.x 起只保留 AI 大模型分组：旧配置里的「标签规则」引擎一律迁移为 llm。
     cfg.engine = "llm".into();
     cfg
+}
+
+/// 还原「忽略的分组名」里被历史版本转义污染的名称。
+///
+/// 旧版保存设置时把每个名称又当成 JSON 值 `to_string()` 了一次，每保存一次外层
+/// 就多一层引号与反斜杠（`收藏夹` → `"收藏夹"` → `"\"收藏夹\""` → …）。这里逐层
+/// 反转义并去掉包裹的引号；正常名称（不含 `\"` 且不是整体被引号包住）原样返回。
+fn sanitize_ignore_entry(raw: &str) -> String {
+    let mut s = raw.trim().to_string();
+    if s.is_empty() {
+        return s;
+    }
+    if !(s.contains("\\\"") || (s.starts_with('"') && s.ends_with('"'))) {
+        return s;
+    }
+    for _ in 0..24 {
+        let prev = s.clone();
+        let mut out = String::with_capacity(s.len());
+        let mut chars = s.chars().peekable();
+        while let Some(c) = chars.next() {
+            if c == '\\' {
+                match chars.peek().copied() {
+                    Some('"') => {
+                        out.push('"');
+                        chars.next();
+                    }
+                    Some('\\') => {
+                        out.push('\\');
+                        chars.next();
+                    }
+                    _ => out.push(c),
+                }
+            } else {
+                out.push(c);
+            }
+        }
+        s = out.trim().trim_matches('"').trim().to_string();
+        if s == prev {
+            break;
+        }
+    }
+    // 反复转义会在尾部留下不成对的引号 / 反斜杠，一并清掉
+    s.trim_matches(|c: char| c == '"' || c == '\\' || c.is_whitespace()).to_string()
 }
 
 pub fn merge_config(base: &Config, patch: &Value) -> Config {
@@ -543,5 +589,42 @@ mod tests {
         assert_eq!(engine_signature(&cfg), engine_signature(&Config::default()));
         let saved = merge_config(&cfg, &json!({ "engine": "rules" }));
         assert_eq!(saved.engine, "llm");
+    }
+
+    #[test]
+    fn ignore_collections_save_roundtrip_stays_clean() {
+        let payload = json!({ "ignoreCollections": ["收藏夹", "已隐藏", "12 | Freebie Pile"] });
+        let mut cfg = Config::default();
+        for round in 0..5 {
+            cfg = merge_config(&cfg, &payload);
+            assert_eq!(
+                cfg.ignore_collections,
+                vec!["收藏夹", "已隐藏", "12 | Freebie Pile"],
+                "第 {} 次保存后名称不应多出引号或转义",
+                round + 1
+            );
+        }
+        // 正常名称不被误改（含反斜杠或夹带引号但不以引号包裹）
+        let keep = merge_config(&Config::default(), &json!({ "ignoreCollections": ["A\\B", "say \"hi\" now"] }));
+        assert_eq!(keep.ignore_collections, vec!["A\\B", "say \"hi\" now"]);
+    }
+
+    #[test]
+    fn legacy_escaped_ignore_collections_are_repaired() {
+        // 旧版每次保存都会把名称再包一层 JSON 引号
+        let mut s = "12 | Freebie Pile".to_string();
+        for _ in 0..5 {
+            s = Value::String(s).to_string();
+        }
+        let cfg = merge_config(&Config::default(), &json!({ "ignoreCollections": [s] }));
+        assert_eq!(cfg.ignore_collections, vec!["12 | Freebie Pile"]);
+
+        // 真实配置里出现过的污染值：多层转义且尾部残留不成对的引号 / 反斜杠
+        let raw: Value = serde_json::from_str(
+            r#"{"ignoreCollections":["\"\\\"\\\\\\\"\\\\\\\\\\\\\\\"12 | Freebie Pile\\\\\\\\\\\\\\\"\\\\\\\"\\\"\""]}"#,
+        )
+        .unwrap();
+        let cfg = merge_config(&Config::default(), &raw);
+        assert_eq!(cfg.ignore_collections, vec!["12 | Freebie Pile"]);
     }
 }
