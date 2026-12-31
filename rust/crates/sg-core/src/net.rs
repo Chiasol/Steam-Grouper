@@ -119,12 +119,20 @@ pub fn parse_proxy_server(raw: &str) -> String {
 }
 
 pub fn detect_windows_system_proxy() -> String {
-    let out = std::process::Command::new("reg")
-        .args([
-            "query",
-            r"HKCU\Software\Microsoft\Windows\CurrentVersion\Internet Settings",
-        ])
-        .output();
+    #[allow(unused_mut)]
+    let mut cmd = std::process::Command::new("reg");
+    cmd.args([
+        "query",
+        r"HKCU\Software\Microsoft\Windows\CurrentVersion\Internet Settings",
+    ]);
+    // GUI 子系统下不隐藏控制台的话，调用 reg 时会闪出一个黑框
+    #[cfg(target_os = "windows")]
+    {
+        use std::os::windows::process::CommandExt;
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        cmd.creation_flags(CREATE_NO_WINDOW);
+    }
+    let out = cmd.output();
     let Ok(out) = out else {
         return String::new();
     };

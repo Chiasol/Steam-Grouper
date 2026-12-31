@@ -1,6 +1,9 @@
 //! Steam 分组 AI 助手 —— iced 桌面前端入口。
 
 #![recursion_limit = "256"]
+// Windows：以桌面（GUI）子系统链接，双击启动时不再附带一个控制台窗口。
+// release 构建去掉控制台；debug 构建保留，方便本机查看日志与 panic 输出。
+#![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
 
 mod api;
 mod app;
