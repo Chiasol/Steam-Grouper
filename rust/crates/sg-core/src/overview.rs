@@ -14,7 +14,7 @@ use crate::naming::{
     describe_naming_convention, parse_series_prefix, strip_series_prefix, GroupNameAllocator,
 };
 use crate::paths::normalize_name;
-use crate::planner::{cmp_name, OwnedGame};
+use crate::planner::{cmp_name, ignored_name_set, OwnedGame};
 use crate::state::build_state;
 use crate::util::{iso_now, now_ms};
 
@@ -209,6 +209,24 @@ fn shape_analysis(raw: &Value, games_map: &HashMap<i64, OwnedGame>, members_sig:
     })
 }
 
+/// 「忽略的分组」里的全部游戏 appid：只属于这些分组的游戏不算未分组，也不参与建议。
+pub fn ignored_group_members(db: &Value, config: &Config) -> HashSet<i64> {
+    let ignored = ignored_name_set(&config.ignore_collections);
+    let mut out: HashSet<i64> = HashSet::new();
+    if let Some(arr) = db.get("groups").and_then(|v| v.as_array()) {
+        for g in arr {
+            let name = g.get("name").and_then(|v| v.as_str()).unwrap_or("");
+            if name.is_empty() || !ignored.contains(&normalize_name(name)) {
+                continue;
+            }
+            if let Some(ids) = g.get("appids").and_then(|v| v.as_array()) {
+                out.extend(ids.iter().filter_map(|x| x.as_i64()));
+            }
+        }
+    }
+    out
+}
+
 pub fn build_overview(db: &Value, config: &Config) -> Value {
     let games_map = games_map_of(db);
     let views = group_views_of(db, config);
@@ -218,6 +236,7 @@ pub fn build_overview(db: &Value, config: &Config) -> Value {
             member_of.insert(*id);
         }
     }
+    let ignored_members = ignored_group_members(db, config);
     let profiles = db.get("groupProfiles").and_then(|v| v.as_object());
     let removed_names = db.get("removedNames").and_then(|v| v.as_object());
     let mut all_removed: HashSet<i64> = HashSet::new();
@@ -287,7 +306,11 @@ pub fn build_overview(db: &Value, config: &Config) -> Value {
     }
     groups.sort_by(|a, b| cmp_name(a["name"].as_str().unwrap_or(""), b["name"].as_str().unwrap_or("")));
 
-    let mut ungrouped: Vec<&OwnedGame> = games_map.values().filter(|g| !member_of.contains(&g.appid)).collect();
+    // 只属于「忽略的分组」的游戏不算未分组（也不计入已分组）
+    let mut ungrouped: Vec<&OwnedGame> = games_map
+        .values()
+        .filter(|g| !member_of.contains(&g.appid) && !ignored_members.contains(&g.appid))
+        .collect();
     ungrouped.sort_by(|a, b| cmp_name(&a.name, &b.name).then(a.appid.cmp(&b.appid)));
     let ungrouped_json: Vec<Value> = ungrouped
         .iter()
@@ -300,7 +323,7 @@ pub fn build_overview(db: &Value, config: &Config) -> Value {
         .collect();
     json!({
         "totalOwned": games_map.len(),
-        "groupedCount": games_map.len() - ungrouped_json.len(),
+        "groupedCount": member_of.len(),
         "ungroupedCount": ungrouped_json.len(),
         "removedTotal": all_removed.len(),
         "ungrouped": ungrouped_json,
@@ -935,7 +958,12 @@ pub async fn analyze_group_job(job: &JobHandle, name: &str, expectation: &str) -
             grouped_any.insert(*id);
         }
     }
-    let mut ungrouped_ids: Vec<i64> = games_map.keys().copied().filter(|id| !grouped_any.contains(id)).collect();
+    let ignored_members = ignored_group_members(&db, &config);
+    let mut ungrouped_ids: Vec<i64> = games_map
+        .keys()
+        .copied()
+        .filter(|id| !grouped_any.contains(id) && !ignored_members.contains(id))
+        .collect();
     ungrouped_ids.sort_by(|a, b| {
         let na = games_map.get(a).map(|g| g.name.as_str()).unwrap_or("");
         let nb = games_map.get(b).map(|g| g.name.as_str()).unwrap_or("");

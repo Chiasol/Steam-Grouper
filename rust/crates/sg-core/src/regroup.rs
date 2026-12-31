@@ -19,9 +19,9 @@ use crate::naming::{
     analyze_naming_style, describe_naming_convention, format_series_prefix, naming_issue,
     parse_series_prefix, resolve_existing_group_name, strip_series_prefix,
 };
-use crate::overview::member_sig;
+use crate::overview::{ignored_group_members, member_sig};
 use crate::paths::{cloud_storage_paths, normalize_name, steam_id64_to_account_id};
-use crate::planner::{cmp_name, OwnedGame};
+use crate::planner::{cmp_name, ignored_name_set, OwnedGame};
 use crate::state::build_state;
 use crate::steam_write::{
     is_steam_running, read_managed_collections, restore_steam_backup, write_steam_collections,
@@ -67,8 +67,29 @@ fn num_value(v: &Value) -> Option<i64> {
 
 /* ---------------- 库存与统计 ---------------- */
 
-pub fn library_for_regroup(db: &Value) -> Vec<OwnedGame> {
+/// 参与自动分组的游戏：库存里已拥有（含家庭共享）、未手动忽略，
+/// 且不是「只存在于忽略的分组里」的游戏（这些游戏不参与重排，原样留在忽略分组中）。
+pub fn library_for_regroup(db: &Value, config: &Config) -> Vec<OwnedGame> {
     let ignored = db.get("ignoredGames").and_then(|v| v.as_object());
+    let ignored_members = ignored_group_members(db, config);
+    let only_ignored: HashSet<i64> = if ignored_members.is_empty() {
+        HashSet::new()
+    } else {
+        let ignored_names = ignored_name_set(&config.ignore_collections);
+        let mut managed_members: HashSet<i64> = HashSet::new();
+        if let Some(arr) = db.get("groups").and_then(|v| v.as_array()) {
+            for g in arr {
+                let name = g.get("name").and_then(|v| v.as_str()).unwrap_or("");
+                if name.is_empty() || ignored_names.contains(&normalize_name(name)) {
+                    continue;
+                }
+                if let Some(ids) = g.get("appids").and_then(|v| v.as_array()) {
+                    managed_members.extend(ids.iter().filter_map(|x| x.as_i64()));
+                }
+            }
+        }
+        ignored_members.difference(&managed_members).copied().collect()
+    };
     let mut out: Vec<OwnedGame> = Vec::new();
     if let Some(games) = db.get("games").and_then(|v| v.as_object()) {
         for (id, g) in games {
@@ -79,6 +100,9 @@ pub fn library_for_regroup(db: &Value) -> Vec<OwnedGame> {
                 continue;
             }
             let Ok(appid) = id.parse::<i64>() else { continue };
+            if only_ignored.contains(&appid) {
+                continue;
+            }
             let name = g
                 .get("name")
                 .and_then(|v| v.as_str())
@@ -97,8 +121,8 @@ pub fn library_for_regroup(db: &Value) -> Vec<OwnedGame> {
     out
 }
 
-pub fn library_signature(db: &Value) -> String {
-    let mut ids: Vec<i64> = library_for_regroup(db).into_iter().map(|g| g.appid).collect();
+pub fn library_signature(db: &Value, config: &Config) -> String {
+    let mut ids: Vec<i64> = library_for_regroup(db, config).into_iter().map(|g| g.appid).collect();
     ids.sort();
     let joined = ids.iter().map(|i| i.to_string()).collect::<Vec<_>>().join(",");
     crate::config::sha1_hex(&joined).chars().take(12).collect()
@@ -783,7 +807,7 @@ pub async fn generate_regroup_plan_data(
     on_progress: &(dyn Fn(f64, &str) + Send + Sync),
 ) -> Result<Value, SgError> {
     check_abort(&cancel)?;
-    let library = library_for_regroup(db);
+    let library = library_for_regroup(db, config);
     if library.is_empty() {
         return Err(SgError::new(
             "EMPTY_LIBRARY",
@@ -1165,7 +1189,7 @@ pub async fn generate_regroup_plan_data(
         "engine": provider,
         "model": llm.model,
         "baseSig": base_sig,
-        "librarySig": library_signature(db),
+        "librarySig": library_signature(db, config),
         "oldGroupNames": old_names,
         "groups": final_groups,
         "stats": {
@@ -1252,7 +1276,7 @@ pub async fn regroup_plan_job(job: &JobHandle, data_dir: &Path, rules: &str) -> 
     let config = load_config(data_dir);
     validate_regroup_config(&config)?;
     let mut db = load_db(data_dir);
-    let library = library_for_regroup(&db);
+    let library = library_for_regroup(&db, &config);
     if library.is_empty() {
         return Err(SgError::new(
             "EMPTY_LIBRARY",
@@ -1595,7 +1619,7 @@ pub async fn apply_regroup_plan_with_dir(data_dir: &Path, plan_id: Option<&str>)
         }
     }
     let plan_lib_sig = plan.get("librarySig").and_then(|v| v.as_str()).unwrap_or("");
-    if !plan_lib_sig.is_empty() && plan_lib_sig != library_signature(&db) {
+    if !plan_lib_sig.is_empty() && plan_lib_sig != library_signature(&db, &config) {
         return Err(SgError::new(
             "STALE_PLAN",
             "生成方案后库存发生了变化（未分组游戏、忽略名单或扫描结果变了），请重新生成方案。",
@@ -1831,4 +1855,38 @@ pub fn restore_backup_to_steam_with_dir(data_dir: &Path, body: &Value) -> Result
         "state": build_state(data_dir),
         "message": msg,
     }))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    /// 只存在于「忽略的分组」里的游戏不进入自动分组游戏库；同时在正常分组里的照常参与。
+    #[test]
+    fn library_for_regroup_skips_games_only_in_ignored_groups() {
+        let db = json!({
+            "games": {
+                "1": { "name": "Alpha" },
+                "2": { "name": "Beta" },
+                "3": { "name": "Gamma" },
+                "4": { "name": "Delta" },
+            },
+            "groups": [
+                { "name": "01 | Action", "appids": [1, 3] },
+                { "name": "收藏夹", "appids": [2, 3] },
+            ],
+            "ignoredGames": { "4": { "appid": 4 } },
+        });
+        let cfg = Config::default();
+        let ids: Vec<i64> = library_for_regroup(&db, &cfg).into_iter().map(|g| g.appid).collect();
+        // 2 只在「收藏夹」里被排除；4 被手动忽略；1、3 有正常分组
+        assert_eq!(ids, vec![1, 3]);
+
+        // 把「收藏夹」从忽略名单移除后，2 立刻回到游戏库
+        let mut cfg2 = cfg.clone();
+        cfg2.ignore_collections = vec!["已隐藏".into()];
+        let ids2: Vec<i64> = library_for_regroup(&db, &cfg2).into_iter().map(|g| g.appid).collect();
+        assert_eq!(ids2, vec![1, 2, 3]);
+    }
 }

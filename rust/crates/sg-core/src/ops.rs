@@ -204,12 +204,14 @@ fn suggestions_obj(db: &Value) -> Map<String, Value> {
     db.get("suggestions").and_then(|v| v.as_object()).cloned().unwrap_or_default()
 }
 
-fn group_names_of(db: &Value) -> Vec<String> {
+fn group_names_of(db: &Value, ignored_names: &[String]) -> Vec<String> {
+    let ignored = crate::planner::ignored_name_set(ignored_names);
     db.get("groups")
         .and_then(|v| v.as_array())
         .map(|arr| {
             arr.iter()
                 .filter_map(|g| g.get("name").and_then(|v| v.as_str()).map(String::from))
+                .filter(|n| !ignored.contains(&normalize_name(n)))
                 .collect()
         })
         .unwrap_or_default()
@@ -267,7 +269,7 @@ pub async fn apply_suggestions_with_dir(data_dir: &Path, body: &Value) -> Result
     }
 
     // 老建议里可能省略了分组编号前缀：采用前按当前分组统一校正
-    let mut name_alloc = GroupNameAllocator::new(&group_names_of(&db), false);
+    let mut name_alloc = GroupNameAllocator::new(&group_names_of(&db, &config.ignore_collections), false);
     let mut suggestions_new = Map::new();
     for (key, s) in suggestions_obj(&db) {
         let group = s.get("group").and_then(|v| v.as_str()).unwrap_or("").to_string();

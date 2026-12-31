@@ -12,7 +12,10 @@ use crate::family::family_token_info;
 use crate::naming::GroupNameAllocator;
 use crate::net::get_proxy_info;
 use crate::overview::{build_overview, header_url};
-use crate::planner::{cmp_name, compute_pending, transient_hint, Group, OwnedGame, PendingGame};
+use crate::paths::normalize_name;
+use crate::planner::{
+    cmp_name, compute_pending, ignored_name_set, transient_hint, Group, OwnedGame, PendingGame,
+};
 use crate::steam::detect_steam_id;
 use crate::steam_write::is_steam_running;
 
@@ -256,6 +259,9 @@ pub fn build_state(data_dir: &Path) -> Value {
                 .collect()
         })
         .unwrap_or_default();
+    // db.groups 也保留着被忽略的分组（用于把其中游戏排除出建议），展示给用户时去掉
+    let ignored_names = ignored_name_set(&config.ignore_collections);
+    all_group_names.retain(|n| !ignored_names.contains(&normalize_name(n)));
     all_group_names.sort_by(|a, b| cmp_name(a, b));
 
     let fam = fam_meta.cloned().unwrap_or(Value::Null);
@@ -376,5 +382,61 @@ mod tests {
             .map(|g| g["name"].as_str().unwrap())
             .collect();
         assert_eq!(ov_names, names);
+    }
+
+    /// 位于「忽略的分组」里的游戏：只属于忽略分组的既不进待处理也不算未分组；
+    /// 同时在正常分组里的照常参与已分组待确认；忽略分组本身不出现在分组列表里。
+    #[test]
+    fn state_ignored_group_games_are_not_pending_or_ungrouped() {
+        let dir = std::env::temp_dir().join(format!(
+            "sg-state-ignored-group-{}-{}",
+            std::process::id(),
+            crate::util::now_ms()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        // 默认配置的忽略名单为「收藏夹, 已隐藏」
+        let db = json!({
+            "games": {
+                "10": { "name": "Game A", "playtime": 1 },
+                "11": { "name": "Game B", "playtime": 2 },
+                "12": { "name": "Game C", "playtime": 3 },
+                "13": { "name": "Game D", "playtime": 4 },
+            },
+            "groups": [
+                { "name": "01 | Action", "appids": [10, 12] },
+                { "name": "收藏夹", "appids": [11, 12] },
+            ],
+        });
+        std::fs::write(dir.join("db.json"), db.to_string()).unwrap();
+
+        let st = build_state(&dir);
+        let _ = std::fs::remove_dir_all(&dir);
+
+        let ids = |v: &Value| -> Vec<i64> {
+            v.as_array()
+                .unwrap()
+                .iter()
+                .map(|x| x["appid"].as_i64().unwrap())
+                .collect()
+        };
+        // 11 只在「收藏夹」里：不进待处理、不算未分组
+        assert_eq!(ids(&st["pendingNew"]), vec![13]);
+        // 12 同时在正常分组与忽略分组：照常出现在已分组待确认（10 同样在正常分组里）
+        assert_eq!(ids(&st["pendingGrouped"]), vec![10, 12]);
+        // 忽略分组不展示
+        let all: Vec<&str> = st["allGroupNames"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|n| n.as_str().unwrap())
+            .collect();
+        assert_eq!(all, ["01 | Action"]);
+        // 总览：未分组只列 13；11 既不算未分组也不算已分组
+        assert_eq!(ids(&st["overview"]["ungrouped"]), vec![13]);
+        assert_eq!(st["overview"]["totalOwned"], 4);
+        assert_eq!(st["overview"]["groupedCount"], 2);
+        assert_eq!(st["overview"]["ungroupedCount"], 1);
+        // 待处理统计里的未分组数也不含 11
+        assert_eq!(st["stats"]["newCount"], 1);
     }
 }

@@ -99,11 +99,12 @@ async fn perform_scan(job: &JobHandle, force: bool) -> Result<(), SgError> {
 
     job.update("leveldb", 10.0, "读取 Steam 本地分组数据（只读）…");
     let restored = read_steam_collections(&config.steam_id64).await?;
-    let ignored: HashSet<String> = config.ignore_collections.iter().map(|s| s.trim().to_string()).collect();
+    // 所有自定义静态收藏集都写进 db.groups（含「忽略的分组」）：
+    // 忽略名单在计算建议 / 总览 / 命名时生效，保留成员关系才知道哪些游戏位于忽略分组里，
+    // 这些游戏不参与分组建议，也不计入未分组。
     let groups: Vec<Group> = restored
         .collections
         .iter()
-        .filter(|c| !ignored.contains(c.name.trim()))
         .map(|c| Group {
             name: c.name.clone(),
             appids: c.appids.clone(),
