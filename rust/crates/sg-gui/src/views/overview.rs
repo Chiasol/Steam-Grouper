@@ -38,7 +38,12 @@ fn grid<'a>(app: &'a App, ov: &'a Overview) -> Element<'a, Message> {
 
     // 未分组游戏
     if ov.ungrouped.is_empty() {
-        col = col.push(text(format!("{} 款游戏都已分组。", ov.total_owned)).size(13).color(theme::TEXT_2));
+        let line = if ov.ignored_count > 0 {
+            format!("没有未分组游戏（{} 款仅属于忽略的分组，不参与建议）。", ov.ignored_count)
+        } else {
+            format!("{} 款游戏都已分组。", ov.total_owned)
+        };
+        col = col.push(text(line).size(13).color(theme::TEXT_2));
     } else {
         let mut items: Vec<Element<'a, Message>> = Vec::new();
         items.push(text(format!("未分组 {} 款：", ov.ungrouped.len())).size(12.5).color(theme::TEXT_2).into());
@@ -59,6 +64,12 @@ fn grid<'a>(app: &'a App, ov: &'a Overview) -> Element<'a, Message> {
     }
 
     let mut total_line = format!("共 {} 个分组，已分组 {} 款游戏。", ov.groups.len(), ov.grouped_count);
+    if ov.ignored_count > 0 {
+        total_line.push_str(&format!(
+            "另有 {} 款仅属于忽略的分组，不参与建议、不计入未分组。",
+            ov.ignored_count
+        ));
+    }
     if ov.removed_total != 0 {
         total_line.push_str(&format!("另有 {} 条已移除 / 失效条目（不参与统计）。", ov.removed_total));
     }

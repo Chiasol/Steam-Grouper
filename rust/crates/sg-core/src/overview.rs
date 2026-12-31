@@ -321,10 +321,13 @@ pub fn build_overview(db: &Value, config: &Config) -> Value {
             })
         })
         .collect();
+    // 只属于忽略分组的游戏：既不在忽略分组卡片里，也不算未分组，单独计数让总览数字对得上
+    let ignored_only_count = games_map.len().saturating_sub(member_of.len() + ungrouped_json.len());
     json!({
         "totalOwned": games_map.len(),
         "groupedCount": member_of.len(),
         "ungroupedCount": ungrouped_json.len(),
+        "ignoredCount": ignored_only_count,
         "removedTotal": all_removed.len(),
         "ungrouped": ungrouped_json,
         "groups": groups,

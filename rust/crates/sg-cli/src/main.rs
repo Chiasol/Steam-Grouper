@@ -22,7 +22,7 @@ Steam 分组 AI 助手 · Rust 垂直切片（状态 / 写入 / 撤销）
   --steam-id64 <17 位>    SteamID64（用于推导账户 ID）
   --data-dir <目录>       本地数据目录（默认 ./data 或 SG_DATA_DIR）
   --backup-root <目录>    备份目录（默认 <data-dir>/backups）
-  --preserve <名称,名称>  忽略的分组名（默认：收藏夹,已隐藏；传空串表示无）
+  --preserve <名称,名称>  忽略的分组名（默认：已隐藏；传空串表示无）
   --json                  以 JSON 输出结果
 
 命令：
@@ -322,7 +322,7 @@ fn run() -> Result<(), SgError> {
         .unwrap_or_else(|| backup_root_of(&data_dir));
     let preserve: Vec<String> = match &a.preserve {
         Some(v) => v.clone(),
-        None => vec!["收藏夹".to_string(), "已隐藏".to_string()],
+        None => vec!["已隐藏".to_string()],
     };
 
     match cmd.as_str() {

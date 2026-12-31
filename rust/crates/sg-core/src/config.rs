@@ -10,7 +10,8 @@ use sha1::{Digest, Sha1};
 use crate::error::SgError;
 use crate::prompts;
 
-pub const DEFAULT_IGNORED_COMMUNITY: [&str; 2] = ["收藏夹", "已隐藏"];
+// 默认只忽略「已隐藏」：收藏夹里的游戏常是用户顺手收藏、仍希望参与分类的，不再默认忽略。
+pub const DEFAULT_IGNORED_COMMUNITY: [&str; 1] = ["已隐藏"];
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -589,6 +590,13 @@ mod tests {
         assert_eq!(engine_signature(&cfg), engine_signature(&Config::default()));
         let saved = merge_config(&cfg, &json!({ "engine": "rules" }));
         assert_eq!(saved.engine, "llm");
+    }
+
+    #[test]
+    fn default_ignore_collections_only_hidden() {
+        let cfg = Config::default();
+        assert_eq!(cfg.ignore_collections, vec!["已隐藏"]);
+        assert!(!cfg.ignore_collections.iter().any(|n| n == "收藏夹"));
     }
 
     #[test]

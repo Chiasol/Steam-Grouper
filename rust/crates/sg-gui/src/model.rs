@@ -371,6 +371,8 @@ pub struct Overview {
     pub total_owned: i64,
     pub grouped_count: i64,
     pub ungrouped_count: i64,
+    /// 仅属于忽略分组、不参与建议的游戏数
+    pub ignored_count: i64,
     pub removed_total: i64,
     pub ungrouped: Vec<GameLite>,
     pub groups: Vec<OverviewGroup>,

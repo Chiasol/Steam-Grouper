@@ -1878,7 +1878,9 @@ mod tests {
             ],
             "ignoredGames": { "4": { "appid": 4 } },
         });
-        let cfg = Config::default();
+        // 显式忽略「收藏夹」（默认名单现在只有「已隐藏」）
+        let mut cfg = Config::default();
+        cfg.ignore_collections = vec!["收藏夹".into(), "已隐藏".into()];
         let ids: Vec<i64> = library_for_regroup(&db, &cfg).into_iter().map(|g| g.appid).collect();
         // 2 只在「收藏夹」里被排除；4 被手动忽略；1、3 有正常分组
         assert_eq!(ids, vec![1, 3]);

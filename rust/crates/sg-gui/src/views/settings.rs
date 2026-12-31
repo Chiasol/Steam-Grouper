@@ -493,10 +493,13 @@ fn scan_card<'a>(app: &'a App) -> Element<'a, Message> {
     col = col.push(text_field(
         app,
         "忽略的分组名（逗号分隔）",
-        "收藏夹, 已隐藏",
+        "已隐藏",
         &app.form.ignore_collections,
         None,
         |v| Message::Field(Field::IgnoreCollections, v),
+    ));
+    col = col.push(hint(
+        "名单内的分组不在分组总览与「现有分组」中展示，写入 Steam 时原样保留；仅属于这些分组的游戏也不参与待处理建议与自动分组，需要参与时把分组名从名单里删掉并重新扫描即可。",
     ));
 
     anchor_card(3, col)

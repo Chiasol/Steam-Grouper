@@ -394,7 +394,8 @@ mod tests {
             crate::util::now_ms()
         ));
         std::fs::create_dir_all(&dir).unwrap();
-        // 默认配置的忽略名单为「收藏夹, 已隐藏」
+        // 显式把「收藏夹」加入忽略名单（默认名单现在只有「已隐藏」）
+        std::fs::write(dir.join("config.json"), json!({ "ignoreCollections": ["收藏夹", "已隐藏"] }).to_string()).unwrap();
         let db = json!({
             "games": {
                 "10": { "name": "Game A", "playtime": 1 },
@@ -436,6 +437,8 @@ mod tests {
         assert_eq!(st["overview"]["totalOwned"], 4);
         assert_eq!(st["overview"]["groupedCount"], 2);
         assert_eq!(st["overview"]["ungroupedCount"], 1);
+        // 11 单独计入「仅属于忽略分组」，总数对得上：2 已分组 + 1 未分组 + 1 忽略 = 4
+        assert_eq!(st["overview"]["ignoredCount"], 1);
         // 待处理统计里的未分组数也不含 11
         assert_eq!(st["stats"]["newCount"], 1);
     }
