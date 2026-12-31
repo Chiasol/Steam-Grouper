@@ -2,6 +2,8 @@
 
 本地运行的 Steam 库存分组工具：读取已拥有的游戏、游玩时长与现有收藏分组，为未分组游戏和待确认的已分组游戏给出建议（大模型或本地标签规则）；确认后一键写入 Steam 分组，也可按自定义规则重置现有分组并重新分组全部游戏。写入前自动备份，可单次撤销或整体回退。
 
+> 2.0 版起后端由 Rust 重写，发布为单个 Windows `exe`（前端资源内嵌，无需 Node.js）；界面与数据格式沿用旧版，`data\` 目录可直接复用。
+
 ## 功能
 
 - **待处理**：分「未分组」和「已分组 · 待确认」两块。自动分析现有分组规则并给出建议；卡片上的建议分组可直接修改，也可勾选后用「采用所选（N）」批量处理；待确认卡片可「归档」。
@@ -9,6 +11,7 @@
 - **自动分组**：按自定义规则重置现有分组并重新分组全部游戏，先预览方案，确认后写入；仅大模型引擎可用。
 - **记录与备份**：每次写入前自动备份（最多保留 12 份），可整体回退，也可只撤销某一次「采用建议」或「按规则重置」；同页有写入记录与扫描历史。
 - **两种引擎**：大模型（OpenAI 兼容接口，可自定义服务商 / 模型 / 提示词）或本地标签规则（免费、不联网）。
+- **界面**：浅色 / 深色主题跟随系统自动切换，窄窗口自适应。
 
 ## 界面预览
 
@@ -22,21 +25,18 @@
 
 > 截图使用演示数据，不含个人库存与密钥。
 
-## 快速开始（Windows）
+## 快速开始（Windows x64）
 
-**便携包（推荐）**：从 [Releases](https://github.com/Chiasol/Steam-Grouper/releases) 下载 `steam-grouper-portable-v*.zip`，包内已内置 Node.js 22 运行时（`runtime\`）和生产依赖，解压即用，无需安装 Node.js；仅支持 Windows x64。
-**源码运行**：需要 Node.js 22+，首次启动会自动安装依赖（需联网）。
+从 [Releases](https://github.com/Chiasol/Steam-Grouper/releases) 下载 `Steam-Grouper-v*.exe`，放到有写入权限的目录（如 D 盘或用户目录）后双击运行。
 
-1. **启动**：下载的 ZIP 解压前先右键 →「属性」→ 勾选「解除锁定」；已解压过可在工具目录打开 PowerShell 执行一次 `Get-ChildItem -Recurse | Unblock-File`。右键 `launcher.ps1` →「使用 PowerShell 运行」。
-   - 程序在后台启动并打开 `http://127.0.0.1:5178`（端口被占用时自动顺延）；本目录已在运行时只打开页面。
-   - 直接双击 `launcher.ps1` 只会用记事本打开；系统禁用 PowerShell 时可用 `start.bat`（保留控制台窗口）。
-   - 日志在 `data\launcher.log`、`data\launcher.err.log`（上次运行在 `data\launcher.prev*.log`；源码首次安装依赖的日志在 `data\install*.log`）。
+1. **启动**：会出现一个命令行窗口，随后浏览器自动打开 `http://127.0.0.1:5178`（端口被占用时自动顺延；同一份数据目录已在运行时只打开页面）。首次运行若提示「Windows 已保护你的电脑」，点「更多信息」→「仍要运行」。
 2. **设置**：填写 SteamID64、[Steam Web API Key](https://steamcommunity.com/dev/apikey)、大模型接口（或选「标签规则」），测试后保存。Steam 隐私需把「游戏详情」设为公开并取消「总游戏时长」私密，否则读到 0 款。
 3. **扫描**：完全退出 Steam（托盘图标右键 → 退出）后点右上角「扫描并生成建议」：读取库存与分组、生成待处理建议，并顺带补齐缺失或过期的分组分类描述；耗时较长时可点进度条右侧「取消任务」中止。
 4. **写入**：在「待处理」里点卡片上的「采用并写入 / 采用并移动」（或「全部采用并写入」「全部采用建议」、勾选后「采用所选（N）」）；整组重排到「自动分组」写规则 →「生成分组方案」→ 预览 →「确认写入 Steam（重置并重新分组）」。
+5. **停止**：点页面右上角「退出程序」，或关闭命令行窗口 / 按 `Ctrl+C`。
 
-**停止**：页面右上角「退出程序」，或命令行 `powershell -NoProfile -ExecutionPolicy Bypass -File launcher.ps1 -Stop`。
-非 Windows：`npm install && node server/index.js`（代码含 macOS / Linux 的 Steam 路径，仅在 Windows 上实测）。
+- **数据位置**：配置、记录与备份保存在 exe 同目录的 `data\`（`config.json`、`db.json`、`backups\`）；可用环境变量 `SG_DATA_DIR` 指定其他目录。旧版 `data\` 可直接拷到 exe 同目录继续使用。
+- **源码运行 / 其它平台**：安装 Rust stable 后执行 `cargo run --release --manifest-path rust/Cargo.toml -p sg-server`（Windows 为实测平台；代码含 macOS / Linux 的 Steam 路径）。
 
 ## 说明
 
@@ -46,7 +46,7 @@
 - **撤销与回退**（「记录与备份」页）：可只撤销某一次「采用建议」或「按规则重置」——前者把那批游戏移回原分组（之后的采用 / 撤销不受影响，对应建议回到待办，那次新建且已空的分组一并删除），后者把分组恢复为重置前的状态并还原当时的建议、待确认与分类描述记录；若之后又做过整组写入 / 恢复，只能整体回退。整体回退恢复到某份备份的完整状态，此后的改动一并回退。两种操作执行前都会先备份当前状态。
 - **任务可取消**：扫描、分组总览分析、生成分组方案进行中，进度条右侧出现「取消任务」，会中止正在等待的大模型请求并在下一个检查点停止；已完成的进度保留。
 - **设置导出 / 导入**（「设置 → 导出 / 导入设置」）：导出文件不含 SteamID64、本地账户 UID、Steam API Key、家庭库令牌、大模型 API Key；导入时这些字段为空会保留当前值，其余设置按文件覆盖，不改动本地分组与记录。
-- **代理**：默认使用 Windows 系统代理（`launcher.ps1` 启动时传入；直接 `node server/index.js` 也会尝试读取）；也可在「设置 → Steam 连接 → 网络代理」填 `http://127.0.0.1:7890` 这类 HTTP/HTTPS 代理，或填 `direct` 强制直连。Steam API、家庭库、商店资料遇到超时 / 网络错误 / 429 / 5xx 会自动重试。不支持 SOCKS 和 PAC。
+- **代理**：默认读取系统代理或环境变量（`HTTPS_PROXY` / `HTTP_PROXY` / `SG_PROXY`），也可在「设置 → Steam 连接 → 网络代理」填 `http://127.0.0.1:7890` 这类 HTTP/HTTPS 代理，或填 `direct` 强制直连。Steam API、家庭库、商店资料遇到超时 / 网络错误 / 429 / 5xx 会自动重试。不支持 SOCKS 和 PAC。
 - **自动分组限制**：仅大模型引擎可用，会整组替换现有自定义分组；方案生成后若库存或分组变化会拒绝写入，需重新生成。
 - **分组命名**：新组沿用现有分组的语言、大小写、连接符与编号前缀（如现有 `05 | Action Adventure`，新组接着编号）。识别现有分组时忽略编号前缀、大小写与多余空白，模型漏写编号也会归入对应现有分组。
 - **忽略名单与待确认上限**：默认忽略「收藏夹、已隐藏」，不参与建议与重分组，写入时原样保留；每轮「待确认」默认最多 20 款（设置可调），排不下的顺延；未分组不受限。
@@ -57,7 +57,8 @@
 
 ## 常见问题
 
-- **弹出「未知发布者」/ 提示未签名无法运行**：文件带网络标记，按「快速开始」里的解除锁定方法处理；程序成功运行一次后也会自动清掉目录内文件的标记。
+- **弹出「未知发布者」/ 提示未签名无法运行**：单文件 exe 未签名，点 SmartScreen 提示里的「更多信息」→「仍要运行」。
+- **双击后命令行窗口闪退 / 浏览器没打开**：确认 exe 所在目录可写；在命令行里直接运行 exe 可看到完整启动信息。
 - **提示 Steam 正在运行**：从托盘完全退出 Steam；扫描时每 4 秒检测一次，通过后自动继续，写入时退出后再点一次即可。
 - **测试连接读到 0 款游戏**：核对 SteamID64（17 位）、API Key 与隐私设置。
 - **Steam API 超时 / 经常失败**：确认代理软件已开，或到「设置 → Steam 连接 → 网络代理」手动填代理地址并点「测试 Steam 连接」验证。
@@ -68,44 +69,17 @@
 ## 开发
 
 ```
-server/index.js          HTTP 服务与接口（127.0.0.1:5178）
-server/paths.js          目录定位（支持单文件运行时注入）与 Steam 路径探测
-server/security.js       本地接口防护（Host / Origin / 令牌校验，纯函数）
-server/jobs.js           后台任务（单并发、进度、取消、错误码）
-server/config-io.js      设置导出脱敏 / 导入合并（纯函数）
-server/store.js          配置与数据存储（data/config.json、data/db.json）
-server/state.js          前端状态聚合（含历史记录）
-server/prompts.js        默认提示词
-server/scan.js           扫描编排
-server/planner.js        状态机：未分组 / 待确认 / 归档
-server/engine.js         大模型调用与解析、标签规则引擎
-server/suggest-runner.js 批量建议、纠偏与兜底
-server/naming.js         分组命名规律归纳与新组名校验
-server/overview.js       分组总览：描述与按预期重新分类
-server/steam.js          分组读取、Steam Web API、进程检测
-server/collection-format.js 云存储收藏集格式解析、写入计划与回读校验（纯函数）
-server/steam-write.js    写入 Steam：备份、原子写、校验回滚、恢复
-server/backups.js        备份目录管理（data/backups/）
-server/apply.js          把已有建议写入 Steam（采用 / 全部采用 / 采用所选 / 手动改分组）
-server/undo.js           只撤销某一次「采用建议」或「按规则重置」
-server/regroup-plan.js   按规则重新分组：提示词、解析校验、成员分配与兜底
-server/regroup.js        按规则重新分组：后台任务、规则保存、写入与恢复
-server/family.js         家庭共享库
-server/net.js            外网请求：代理检测与超时重试
-server/appnames.js       残留 appid 名称解析
-server/metadata.js       商店资料与 SteamSpy 标签缓存
-public/index.html        单页结构
-public/style.css         样式
-public/js/core.js        工具、共享状态、接口请求（自动带令牌并在服务重启后重试）
-public/js/view.js        全部渲染与设置表单填充
-public/js/actions.js     扫描 / 任务轮询与取消 / 采用 / 撤销 / 设置保存与导入导出
-public/js/main.js        事件绑定与启动入口（原生 ES module，无构建步骤）
-launcher.ps1             启动 / 停止入口（便携包优先使用内置 runtime\node.exe）
-start.bat                备用入口
-test/                    单元测试（npm test）与端到端冒烟（npm run e2e）
-.github/workflows/       CI（测试 + 冒烟）与 Release 便携包（内置 Node 运行时，打 v* 标签）
+rust/crates/sg-core/      核心库：配置、扫描、建议、分组总览、自动分组、写入、备份与撤销、Steam / LLM / 代理 / 家庭库
+rust/crates/sg-server/    本地 HTTP 服务与静态资源（单文件 exe 入口，内嵌 public/）
+rust/crates/sg-cli/       命令行垂直切片（状态 / 写入 / 撤销 / 恢复备份）
+public/                   前端单页（原生 ES module，无构建步骤）
+scripts/e2e-smoke.mjs     端到端冒烟（真实服务 + 假 Steam 目录 + 无头 Edge/Chrome）
+docs/                     界面预览截图
+.github/workflows/        CI（Rust 测试 + 端到端冒烟）与 Release（Windows 单文件 exe）
 ```
 
-- 测试：`npm test`（`node --test test/*.test.mjs`）
-- 端到端冒烟：`npm run e2e`（假 Steam 目录 + 无头 Edge/Chrome；找不到浏览器时只跑接口部分）
-- 环境变量：`SG_PORT`（默认 5178）、`SG_DATA_DIR`、`SG_STEAM_PATH`、`SG_LEVELDB_PATH`、`SG_PROXY`（HTTP 代理，优先于自动检测）、`SG_NO_OPEN=1`、`SG_ALLOW_STEAM_RUNNING=1`、`SG_STEAM_API_BASE`（测试用）
+- 测试：`cargo test --manifest-path rust/Cargo.toml`
+- 构建单文件：`cargo build --release --manifest-path rust/Cargo.toml -p sg-server` → `rust/target/release/sg-server.exe`（可改名后单独分发；开发时优先读目录里的 `public/`，找不到时用编译进 exe 的内嵌资源）
+- 端到端冒烟：先构建 release，再执行 `node scripts/e2e-smoke.mjs`（需 Node 22+；找不到 Edge/Chrome 时只跑接口部分）
+- 发布：打 `v*` 标签，由 Release 工作流构建 `Steam-Grouper-<tag>.exe` 并生成 `.sha256`
+- 环境变量：`SG_PORT`（默认 5178）、`SG_DATA_DIR`、`SG_PUBLIC_DIR`、`SG_BACKUP_DIR`、`SG_STEAM_PATH`、`SG_ALLOW_STEAM_RUNNING=1`、`SG_NO_OPEN=1`、`SG_STEAM_API_BASE`（测试用）、`SG_PROXY` / `HTTPS_PROXY` / `HTTP_PROXY`

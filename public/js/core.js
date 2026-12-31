@@ -35,6 +35,7 @@ export const ui = {
   expectDrafts: new Map(),
   rulesDirty: false,
   toastTimer: null,
+  quitting: false,
 };
 
 export const APPLY_KINDS = { suggestions: '采用建议', regroup: '按规则重置', restore: '恢复备份', undo: '撤销采用' };
@@ -52,7 +53,14 @@ export async function api(path, body, _retried = false) {
     if (ui.token) headers['X-SG-Token'] = ui.token;
   }
   const opt = body === undefined ? {} : { method: 'POST', headers, body: JSON.stringify(body) };
-  const res = await fetch(path, opt);
+  let res;
+  try {
+    res = await fetch(path, opt);
+  } catch {
+    const err = new Error('本地服务未响应，请确认程序仍在运行');
+    err.code = 'NETWORK';
+    throw err;
+  }
   let data = null;
   try {
     data = await res.json();
@@ -109,6 +117,7 @@ export function confLabel(c) {
 
 export function setPill(running) {
   const p = $('#steamPill');
+  if (!p) return;
   p.className = 'pill ' + (running ? 'pill-run' : 'pill-ok');
   p.textContent = running ? 'Steam 正在运行 · 扫描前请退出' : 'Steam 未运行 · 可以扫描';
 }

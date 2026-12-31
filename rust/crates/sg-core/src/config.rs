@@ -1,0 +1,515 @@
+//! 配置（data/config.json）与本地数据库（data/db.json）：默认值、合并、校验、读写、引擎签名。
+
+use std::fs;
+use std::path::{Path, PathBuf};
+
+use serde::{Deserialize, Serialize};
+use serde_json::{json, Map, Value};
+use sha1::{Digest, Sha1};
+
+use crate::error::SgError;
+use crate::prompts;
+
+pub const DEFAULT_IGNORED_COMMUNITY: [&str; 2] = ["收藏夹", "已隐藏"];
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct LlmConfig {
+    #[serde(default)]
+    pub base_url: String,
+    #[serde(default)]
+    pub model: String,
+    #[serde(default)]
+    pub api_key: String,
+    #[serde(default = "default_temperature")]
+    pub temperature: f64,
+    #[serde(default = "default_timeout_ms")]
+    pub timeout_ms: u64,
+    #[serde(default)]
+    pub system_prompt: String,
+    #[serde(default)]
+    pub user_prompt_template: String,
+    #[serde(default)]
+    pub extra_rules: String,
+}
+
+fn default_temperature() -> f64 {
+    0.2
+}
+fn default_timeout_ms() -> u64 {
+    120_000
+}
+
+impl Default for LlmConfig {
+    fn default() -> Self {
+        Self {
+            base_url: "https://api.deepseek.com/v1".into(),
+            model: "deepseek-chat".into(),
+            api_key: String::new(),
+            temperature: 0.2,
+            timeout_ms: 120_000,
+            system_prompt: prompts::DEFAULT_SYSTEM_PROMPT.into(),
+            user_prompt_template: prompts::DEFAULT_USER_TEMPLATE.into(),
+            extra_rules: String::new(),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RulesConfig {
+    #[serde(default = "default_min_score")]
+    pub min_score: f64,
+}
+fn default_min_score() -> f64 {
+    0.1
+}
+impl Default for RulesConfig {
+    fn default() -> Self {
+        Self { min_score: 0.1 }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ScanConfig {
+    #[serde(default = "default_grouped_per_run")]
+    pub grouped_per_run: u32,
+    #[serde(default = "default_batch_size")]
+    pub batch_size: u32,
+    #[serde(default = "default_meta_per_run")]
+    pub meta_per_run: u32,
+}
+fn default_grouped_per_run() -> u32 {
+    20
+}
+fn default_batch_size() -> u32 {
+    20
+}
+fn default_meta_per_run() -> u32 {
+    36
+}
+impl Default for ScanConfig {
+    fn default() -> Self {
+        Self {
+            grouped_per_run: 20,
+            batch_size: 20,
+            meta_per_run: 36,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct RegroupConfig {
+    #[serde(default)]
+    pub rules: String,
+    #[serde(default = "default_regroup_batch")]
+    pub batch_size: u32,
+    #[serde(default = "default_regroup_meta")]
+    pub meta_budget: u32,
+}
+fn default_regroup_batch() -> u32 {
+    24
+}
+fn default_regroup_meta() -> u32 {
+    80
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct NetworkConfig {
+    #[serde(default)]
+    pub proxy: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Config {
+    #[serde(default)]
+    pub steam_id64: String,
+    #[serde(default)]
+    pub steam_api_key: String,
+    #[serde(default)]
+    pub leveldb_user: String,
+    #[serde(default)]
+    pub family_token: String,
+    #[serde(default = "default_engine")]
+    pub engine: String,
+    #[serde(default)]
+    pub llm: LlmConfig,
+    #[serde(default)]
+    pub rules: RulesConfig,
+    #[serde(default)]
+    pub scan: ScanConfig,
+    #[serde(default = "default_ignore_collections")]
+    pub ignore_collections: Vec<String>,
+    #[serde(default)]
+    pub regroup: RegroupConfig,
+    #[serde(default)]
+    pub network: NetworkConfig,
+}
+
+fn default_engine() -> String {
+    "llm".into()
+}
+fn default_ignore_collections() -> Vec<String> {
+    DEFAULT_IGNORED_COMMUNITY.iter().map(|s| s.to_string()).collect()
+}
+
+impl Default for Config {
+    fn default() -> Self {
+        Self {
+            steam_id64: String::new(),
+            steam_api_key: String::new(),
+            leveldb_user: String::new(),
+            family_token: String::new(),
+            engine: "llm".into(),
+            llm: LlmConfig::default(),
+            rules: RulesConfig::default(),
+            scan: ScanConfig::default(),
+            ignore_collections: default_ignore_collections(),
+            regroup: RegroupConfig {
+                rules: String::new(),
+                batch_size: 24,
+                meta_budget: 80,
+            },
+            network: NetworkConfig::default(),
+        }
+    }
+}
+
+pub fn config_path(data_dir: &Path) -> PathBuf {
+    data_dir.join("config.json")
+}
+pub fn db_path(data_dir: &Path) -> PathBuf {
+    data_dir.join("db.json")
+}
+
+/// 读 JSON 文件（不存在 / 损坏 / 非对象时返回 fallback）。
+pub fn read_json_file(file: &Path, fallback: impl FnOnce() -> Value) -> Value {
+    match fs::read_to_string(file) {
+        Ok(txt) if !txt.trim().is_empty() => match serde_json::from_str::<Value>(&txt) {
+            Ok(v) if v.is_object() => v,
+            _ => fallback(),
+        },
+        _ => fallback(),
+    }
+}
+
+/// 原子写 JSON（两空格缩进，与 Node 版一致）。
+pub fn write_json_atomic(file: &Path, value: &Value) -> Result<(), SgError> {
+    if let Some(parent) = file.parent() {
+        fs::create_dir_all(parent)
+            .map_err(|e| SgError::new("BAD_STORE", format!("创建数据目录失败：{}", e)))?;
+    }
+    let text = serde_json::to_string_pretty(value)
+        .map_err(|e| SgError::new("BAD_STORE", format!("序列化失败：{}", e)))?;
+    let (secs, ms) = crate::util::now_unix_millis();
+    let name = file
+        .file_name()
+        .map(|s| s.to_string_lossy().to_string())
+        .unwrap_or_else(|| "data.json".into());
+    let tmp = file.with_file_name(format!(".{}.{}.{}.tmp", name, std::process::id(), secs * 1000 + ms));
+    let res = (|| -> std::io::Result<()> {
+        fs::write(&tmp, text.as_bytes())?;
+        fs::rename(&tmp, file)?;
+        Ok(())
+    })();
+    if let Err(e) = res {
+        let _ = fs::remove_file(&tmp);
+        return Err(SgError::new("BAD_STORE", format!("保存文件失败：{}", e)));
+    }
+    Ok(())
+}
+
+fn json_number(v: Option<&Value>) -> Option<f64> {
+    match v? {
+        Value::Number(n) => n.as_f64(),
+        Value::String(s) => {
+            let t = s.trim();
+            if t.is_empty() {
+                None
+            } else {
+                t.parse::<f64>().ok().filter(|n| n.is_finite())
+            }
+        }
+        Value::Bool(b) => Some(if *b { 1.0 } else { 0.0 }),
+        _ => None,
+    }
+}
+
+fn strip_ws(s: &str) -> String {
+    s.trim().to_string()
+}
+
+fn clamp_int(v: Option<&Value>, min: f64, max: f64, dflt: f64) -> i64 {
+    match json_number(v) {
+        Some(n) if n.is_finite() => n.round().clamp(min, max) as i64,
+        _ => dflt as i64,
+    }
+}
+
+fn str_field(patch: &Map<String, Value>, key: &str) -> Option<String> {
+    patch.get(key).and_then(|v| v.as_str()).map(|s| s.to_string())
+}
+
+fn obj_of<'a>(patch: &'a Map<String, Value>, key: &str) -> Option<&'a Map<String, Value>> {
+    patch.get(key).and_then(|v| v.as_object())
+}
+
+fn patch_config(base: &Config, patch: &Value) -> Config {
+    let mut cfg = base.clone();
+    let Some(p) = patch.as_object() else {
+        return cfg;
+    };
+    for (key, dst) in [
+        ("steamId64", &mut cfg.steam_id64),
+        ("steamApiKey", &mut cfg.steam_api_key),
+        ("leveldbUser", &mut cfg.leveldb_user),
+        ("familyToken", &mut cfg.family_token),
+    ] {
+        if let Some(v) = str_field(p, key) {
+            *dst = strip_ws(&v);
+        }
+    }
+    if let Some(e) = str_field(p, "engine") {
+        if e == "llm" || e == "rules" {
+            cfg.engine = e;
+        }
+    }
+    if let Some(l) = obj_of(p, "llm") {
+        for (key, dst) in [
+            ("baseUrl", &mut cfg.llm.base_url),
+            ("model", &mut cfg.llm.model),
+            ("systemPrompt", &mut cfg.llm.system_prompt),
+            ("userPromptTemplate", &mut cfg.llm.user_prompt_template),
+            ("extraRules", &mut cfg.llm.extra_rules),
+        ] {
+            if let Some(v) = str_field(l, key) {
+                *dst = v;
+            }
+        }
+        if let Some(v) = str_field(l, "apiKey") {
+            cfg.llm.api_key = strip_ws(&v);
+        }
+        if l.contains_key("temperature") {
+            if let Some(t) = json_number(l.get("temperature")) {
+                cfg.llm.temperature = t.clamp(0.0, 1.5);
+            }
+        }
+        if l.contains_key("timeoutMs") {
+            cfg.llm.timeout_ms = clamp_int(l.get("timeoutMs"), 10_000.0, 600_000.0, cfg.llm.timeout_ms as f64) as u64;
+        }
+    }
+    if let Some(r) = obj_of(p, "rules") {
+        if r.contains_key("minScore") {
+            if let Some(s) = json_number(r.get("minScore")) {
+                cfg.rules.min_score = s.clamp(0.0, 1.0);
+            }
+        }
+    }
+    if let Some(s) = obj_of(p, "scan") {
+        if s.contains_key("groupedPerRun") {
+            cfg.scan.grouped_per_run =
+                clamp_int(s.get("groupedPerRun"), 0.0, 500.0, cfg.scan.grouped_per_run as f64) as u32;
+        }
+        if s.contains_key("batchSize") {
+            cfg.scan.batch_size = clamp_int(s.get("batchSize"), 5.0, 40.0, cfg.scan.batch_size as f64) as u32;
+        }
+        if s.contains_key("metaPerRun") {
+            cfg.scan.meta_per_run = clamp_int(s.get("metaPerRun"), 0.0, 200.0, cfg.scan.meta_per_run as f64) as u32;
+        }
+    }
+    if let Some(arr) = p.get("ignoreCollections").and_then(|v| v.as_array()) {
+        let mut seen = Vec::new();
+        for v in arr {
+            let s = v.to_string().trim().to_string();
+            if !s.is_empty() && !seen.contains(&s) {
+                seen.push(s);
+            }
+        }
+        cfg.ignore_collections = seen;
+    }
+    if let Some(r) = obj_of(p, "regroup") {
+        if let Some(v) = str_field(r, "rules") {
+            cfg.regroup.rules = v.chars().take(6000).collect();
+        }
+        if r.contains_key("batchSize") {
+            cfg.regroup.batch_size = clamp_int(r.get("batchSize"), 8.0, 40.0, cfg.regroup.batch_size as f64) as u32;
+        }
+        if r.contains_key("metaBudget") {
+            cfg.regroup.meta_budget = clamp_int(r.get("metaBudget"), 0.0, 300.0, cfg.regroup.meta_budget as f64) as u32;
+        }
+    }
+    if let Some(n) = obj_of(p, "network") {
+        if let Some(v) = str_field(n, "proxy") {
+            cfg.network.proxy = v.trim().chars().take(200).collect();
+        }
+    }
+    cfg
+}
+
+pub fn merge_config(base: &Config, patch: &Value) -> Config {
+    patch_config(base, patch)
+}
+
+pub fn validate_config_for_save(patch: &Value) -> Vec<String> {
+    let mut errors = Vec::new();
+    let Some(p) = patch.as_object() else {
+        return errors;
+    };
+    if let Some(id) = str_field(p, "steamId64") {
+        if !id.is_empty() && !(id.len() == 17 && id.bytes().all(|b| b.is_ascii_digit())) {
+            errors.push("SteamID64 应为 17 位数字".to_string());
+        }
+    }
+    if let Some(e) = str_field(p, "engine") {
+        if !e.is_empty() && e != "llm" && e != "rules" {
+            errors.push("未知的引擎类型".to_string());
+        }
+    }
+    if let Some(tpl) = p.get("llm").and_then(|v| v.get("userPromptTemplate")).and_then(|v| v.as_str()) {
+        if !tpl.trim().is_empty() && !tpl.contains("{{games}}") {
+            errors.push("用户提示词模板里必须保留 {{games}} 占位符".to_string());
+        }
+    }
+    errors
+}
+
+/// 旧版默认提示词（用户没改过）自动升级为当前默认。
+pub fn migrate_prompts(mut cfg: Config) -> Config {
+    let sys = cfg.llm.system_prompt.trim().to_string();
+    if prompts::LEGACY_SYSTEM_PROMPTS.iter().any(|p| p.trim() == sys) {
+        cfg.llm.system_prompt = prompts::DEFAULT_SYSTEM_PROMPT.to_string();
+    }
+    let tpl = cfg.llm.user_prompt_template.trim().to_string();
+    if prompts::LEGACY_USER_TEMPLATES.iter().any(|p| p.trim() == tpl) {
+        cfg.llm.user_prompt_template = prompts::DEFAULT_USER_TEMPLATE.to_string();
+    }
+    cfg
+}
+
+pub fn load_config(data_dir: &Path) -> Config {
+    let raw = read_json_file(&config_path(data_dir), || Value::Object(Map::new()));
+    migrate_prompts(merge_config(&Config::default(), &raw))
+}
+
+pub fn save_config(data_dir: &Path, patch: &Value) -> Result<Config, SgError> {
+    let cur = load_config(data_dir);
+    let next = merge_config(&cur, patch);
+    let val = serde_json::to_value(&next).map_err(|e| SgError::new("BAD_STORE", e.to_string()))?;
+    write_json_atomic(&config_path(data_dir), &val)?;
+    Ok(next)
+}
+
+pub fn default_db() -> Value {
+    json!({
+        "version": 1,
+        "games": {},
+        "groups": [],
+        "lastScanAt": null,
+        "collectionsUserId": "",
+        "suggestions": {},
+        "suggestedOnce": {},
+        "ignoredGames": {},
+        "removedNames": {},
+        "family": null,
+        "metaCache": {},
+        "groupProfiles": {},
+        "regroupPlan": null,
+        "applies": [],
+        "runs": [],
+        "warnings": []
+    })
+}
+
+fn ensure_object(map: &mut Map<String, Value>, key: &str) {
+    let ok = map.get(key).map(|v| v.is_object()).unwrap_or(false);
+    if !ok {
+        map.insert(key.to_string(), Value::Object(Map::new()));
+    }
+}
+
+fn ensure_array(map: &mut Map<String, Value>, key: &str) {
+    let ok = map.get(key).map(|v| v.is_array()).unwrap_or(false);
+    if !ok {
+        map.insert(
+            key.to_string(),
+            Value::Array(Vec::new()),
+        );
+    }
+}
+
+/// 读取 db.json：缺失字段用默认值补齐，类型不对的对象/数组字段修正为空。
+pub fn load_db(data_dir: &Path) -> Value {
+    let raw = read_json_file(&db_path(data_dir), default_db);
+    let mut base = default_db();
+    let bm = base.as_object_mut().unwrap();
+    if let Some(rm) = raw.as_object() {
+        for (k, v) in rm {
+            bm.insert(k.clone(), v.clone());
+        }
+    }
+    for key in [
+        "games",
+        "suggestions",
+        "suggestedOnce",
+        "ignoredGames",
+        "removedNames",
+        "metaCache",
+        "groupProfiles",
+    ] {
+        ensure_object(bm, key);
+    }
+    ensure_array(bm, "groups");
+    ensure_array(bm, "runs");
+    ensure_array(bm, "warnings");
+    ensure_array(bm, "applies");
+    if let Some(fam) = bm.get("family") {
+        if !fam.is_object() && !fam.is_null() {
+            bm.insert("family".into(), Value::Null);
+        }
+    }
+    if let Some(p) = bm.get("regroupPlan") {
+        if !p.is_object() && !p.is_null() {
+            bm.insert("regroupPlan".into(), Value::Null);
+        }
+    }
+    base
+}
+
+pub fn save_db(data_dir: &Path, db: &Value) -> Result<(), SgError> {
+    write_json_atomic(&db_path(data_dir), db)
+}
+
+/// 引擎签名：决定「什么时候该重新生成新游戏建议」的一部分。
+pub fn engine_signature(config: &Config) -> String {
+    if config.engine == "rules" {
+        return format!("v2:rules:{}", js_num_string(config.rules.min_score));
+    }
+    let l = &config.llm;
+    let joined = [&l.base_url, &l.model, &l.system_prompt, &l.user_prompt_template, &l.extra_rules]
+        .map(|s| s.as_str())
+        .join("\u{0001}");
+    let mut h = Sha1::new();
+    h.update(joined.as_bytes());
+    let digest = h.finalize();
+    let hex: String = digest.iter().map(|b| format!("{:02x}", b)).collect();
+    format!("v2:llm:{}", &hex[..12])
+}
+
+fn js_num_string(n: f64) -> String {
+    if n.fract() == 0.0 {
+        format!("{}", n as i64)
+    } else {
+        format!("{}", n)
+    }
+}
+
+/// 十六进制 sha1 前 n 个字符（供其他模块复用）。
+pub fn sha1_hex(text: &str) -> String {
+    let mut h = Sha1::new();
+    h.update(text.as_bytes());
+    h.finalize().iter().map(|b| format!("{:02x}", b)).collect()
+}

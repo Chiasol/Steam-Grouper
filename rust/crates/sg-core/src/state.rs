@@ -1,0 +1,298 @@
+//! 前端一次性拉取的整体状态（对应 Node 版 state.js 的 buildState）。
+
+use std::collections::{HashMap, HashSet};
+use std::path::Path;
+
+use serde_json::{json, Map, Value};
+
+use crate::app::backup_root;
+use crate::backups::list_backups;
+use crate::config::{load_config, load_db, Config};
+use crate::family::family_token_info;
+use crate::naming::GroupNameAllocator;
+use crate::net::get_proxy_info;
+use crate::overview::{build_overview, header_url};
+use crate::planner::{compute_pending, transient_hint, Group, OwnedGame, PendingGame};
+use crate::steam::detect_steam_id;
+use crate::steam_write::is_steam_running;
+
+fn pick_suggestion(db: &Value, appid: i64, mode: &str, alloc: &mut GroupNameAllocator) -> Value {
+    let Some(s) = db.get("suggestions").and_then(|m| m.get(appid.to_string())) else {
+        return Value::Null;
+    };
+    if s.get("mode").and_then(|v| v.as_str()) != Some(mode) {
+        return Value::Null;
+    }
+    let raw = s.get("group").and_then(|v| v.as_str()).unwrap_or("");
+    let (group, is_new) = if raw.is_empty() {
+        (String::new(), s.get("isNewGroup").and_then(|v| v.as_bool()).unwrap_or(false))
+    } else {
+        alloc.normalize(raw)
+    };
+    json!({
+        "group": group,
+        "isNewGroup": is_new,
+        "confidence": s.get("confidence").and_then(|v| v.as_str()).unwrap_or("low"),
+        "reason": s.get("reason").and_then(|v| v.as_str()).unwrap_or(""),
+        "engine": s.get("engine").and_then(|v| v.as_str()).unwrap_or(""),
+        "createdAt": s.get("createdAt").and_then(|v| v.as_str()).unwrap_or(""),
+    })
+}
+
+fn pending_json(
+    g: &PendingGame,
+    db: &Value,
+    alloc: &mut GroupNameAllocator,
+) -> Value {
+    let mut obj = Map::new();
+    obj.insert("appid".into(), json!(g.appid));
+    obj.insert("name".into(), json!(g.name));
+    obj.insert("playtime".into(), json!(g.playtime));
+    obj.insert("family".into(), json!(g.family));
+    obj.insert("mode".into(), json!(g.mode));
+    obj.insert("currentGroups".into(), json!(g.current_groups));
+    obj.insert("headerUrl".into(), json!(header_url(g.appid)));
+    obj.insert("hint".into(), json!(transient_hint(&g.name)));
+    obj.insert("suggestion".into(), pick_suggestion(db, g.appid, &g.mode, alloc));
+    Value::Object(obj)
+}
+
+fn is_undoable(a: &Value) -> bool {
+    let Some(obj) = a.as_object() else {
+        return false;
+    };
+    if obj.get("undone").map(|v| !v.is_null() && v != &Value::Bool(false)).unwrap_or(false) {
+        return false;
+    }
+    match obj.get("kind").and_then(|v| v.as_str()).unwrap_or("") {
+        "suggestions" => {
+            if let Some(changes) = obj.get("changes").and_then(|v| v.as_array()) {
+                changes.len() > 0 || obj.get("kept").and_then(|v| v.as_i64()).unwrap_or(0) > 0
+            } else {
+                obj.get("backupId")
+                    .and_then(|v| v.as_str())
+                    .map(|s| !s.is_empty())
+                    .unwrap_or(false)
+            }
+        }
+        "regroup" => {
+            let has_changes = obj
+                .get("changes")
+                .and_then(|v| v.as_array())
+                .map(|c| !c.is_empty())
+                .unwrap_or(false);
+            let local = obj.get("localUndo").map(|v| !v.is_null()).unwrap_or(false);
+            has_changes || local
+        }
+        _ => false,
+    }
+}
+
+pub fn build_state(data_dir: &Path) -> Value {
+    let config: Config = load_config(data_dir);
+    let db = load_db(data_dir);
+    let games_obj = db.get("games").and_then(|v| v.as_object());
+    let mut owned: Vec<OwnedGame> = Vec::new();
+    if let Some(games) = games_obj {
+        for (id, g) in games {
+            let Ok(appid) = id.parse::<i64>() else { continue };
+            owned.push(OwnedGame {
+                appid,
+                name: g.get("name").and_then(|v| v.as_str()).unwrap_or("").to_string(),
+                playtime: g.get("playtime").and_then(|v| v.as_i64()).unwrap_or(0),
+                family: g.get("family").and_then(|v| v.as_bool()).unwrap_or(false),
+            });
+        }
+    }
+    let groups: Vec<Group> = db
+        .get("groups")
+        .and_then(|v| v.as_array())
+        .map(|arr| {
+            arr.iter()
+                .filter_map(|g| {
+                    let name = g.get("name").and_then(|v| v.as_str())?.to_string();
+                    let appids: Vec<i64> = g
+                        .get("appids")
+                        .and_then(|v| v.as_array())
+                        .map(|a| a.iter().filter_map(|x| x.as_i64()).collect())
+                        .unwrap_or_default();
+                    Some(Group { name, appids })
+                })
+                .collect()
+        })
+        .unwrap_or_default();
+    let empty_map = Map::new();
+    let suggested_once = db.get("suggestedOnce").and_then(|v| v.as_object()).unwrap_or(&empty_map);
+    let ignored_games = db.get("ignoredGames").and_then(|v| v.as_object()).unwrap_or(&empty_map);
+    let plan = compute_pending(
+        &owned,
+        &groups,
+        suggested_once,
+        &config.ignore_collections,
+        ignored_games,
+        config.scan.grouped_per_run,
+    );
+
+    let group_names: Vec<String> = plan.group_views.iter().map(|g| g.name.clone()).collect();
+    let mut alloc = GroupNameAllocator::new(&group_names, false);
+    let pending_new: Vec<Value> = plan.new_games.iter().map(|g| pending_json(g, &db, &mut alloc)).collect();
+    let pending_grouped: Vec<Value> = plan
+        .grouped_this_run
+        .iter()
+        .map(|g| pending_json(g, &db, &mut alloc))
+        .collect();
+
+    let ignored_set: HashSet<i64> = ignored_games.keys().filter_map(|k| k.parse::<i64>().ok()).collect();
+    let mut own_count = 0usize;
+    let mut family_count = 0usize;
+    for g in &owned {
+        if ignored_set.contains(&g.appid) {
+            continue;
+        }
+        if g.family {
+            family_count += 1;
+        } else {
+            own_count += 1;
+        }
+    }
+
+    let fam_meta = db.get("family").filter(|v| v.is_object());
+    let tok = family_token_info(&config.family_token, None);
+    let all_applies: Vec<Value> = db
+        .get("applies")
+        .and_then(|v| v.as_array())
+        .cloned()
+        .unwrap_or_default();
+    let applies: Vec<Value> = all_applies
+        .iter()
+        .take(20)
+        .map(|a| {
+            let mut obj = a.as_object().cloned().unwrap_or_default();
+            obj.remove("changes");
+            obj.remove("localUndo");
+            obj.insert("canUndo".into(), json!(is_undoable(a)));
+            Value::Object(obj)
+        })
+        .collect();
+    let backups: Vec<Value> = list_backups(&backup_root())
+        .into_iter()
+        .map(|b| {
+            let linked = all_applies
+                .iter()
+                .find(|a| {
+                    a.get("backupId").and_then(|v| v.as_str()) == Some(b.id.as_str()) && is_undoable(a)
+                })
+                .cloned();
+            let mut v = serde_json::to_value(&b).unwrap_or_else(|_| json!({}));
+            if let Some(o) = v.as_object_mut() {
+                o.insert(
+                    "undoApplyId".into(),
+                    json!(linked
+                        .as_ref()
+                        .and_then(|l| l.get("id"))
+                        .and_then(|x| x.as_str())
+                        .unwrap_or("")),
+                );
+                o.insert(
+                    "undoApplyKind".into(),
+                    json!(linked
+                        .as_ref()
+                        .and_then(|l| l.get("kind"))
+                        .and_then(|x| x.as_str())
+                        .unwrap_or("")),
+                );
+            }
+            v
+        })
+        .collect();
+
+    let mut ignored_list: Vec<Value> = ignored_games
+        .values()
+        .map(|g| {
+            let appid = g.get("appid").and_then(|v| v.as_i64()).unwrap_or(0);
+            json!({
+                "appid": appid,
+                "name": g.get("name").and_then(|v| v.as_str()).filter(|s| !s.is_empty()).map(|s| s.to_string()).unwrap_or_else(|| format!("#{}", appid)),
+                "playtime": g.get("playtime").and_then(|v| v.as_i64()).unwrap_or(0),
+                "at": g.get("at").and_then(|v| v.as_str()).unwrap_or(""),
+            })
+        })
+        .collect();
+    ignored_list.sort_by(|a, b| {
+        let na = a["name"].as_str().unwrap_or("").to_lowercase();
+        let nb = b["name"].as_str().unwrap_or("").to_lowercase();
+        na.cmp(&nb).then(
+            a["appid"].as_i64().unwrap_or(0).cmp(&b["appid"].as_i64().unwrap_or(0)),
+        )
+    });
+
+    let history: Vec<Value> = db
+        .get("runs")
+        .and_then(|v| v.as_array())
+        .map(|arr| {
+            let start = arr.len().saturating_sub(30);
+            arr[start..].iter().rev().cloned().collect()
+        })
+        .unwrap_or_default();
+
+    let fam = fam_meta.cloned().unwrap_or(Value::Null);
+    json!({
+        "ok": true,
+        "steamRunning": is_steam_running(),
+        "lastScanAt": db.get("lastScanAt").cloned().unwrap_or(Value::Null),
+        "collectionsUserId": db.get("collectionsUserId").and_then(|v| v.as_str()).unwrap_or(""),
+        "collectionsSource": db.get("collectionsSource").and_then(|v| v.as_str()).unwrap_or(""),
+        "detectedSteamId": detect_steam_id(),
+        "setup": {
+            "steamConfigured": !config.steam_id64.is_empty() && !config.steam_api_key.is_empty(),
+            "llmConfigured": config.engine == "rules" || (!config.llm.base_url.is_empty() && !config.llm.model.is_empty()),
+            "hasGroups": !group_names.is_empty(),
+        },
+        "network": get_proxy_info(),
+        "stats": {
+            "owned": own_count,
+            "family": family_count,
+            "ignored": plan.ignored_count,
+            "groups": group_names.len(),
+            "newCount": pending_new.len(),
+            "groupedPending": pending_grouped.len(),
+            "groupedDeferred": plan.deferred.len(),
+            "archived": plan.archived_count,
+        },
+        "familyInfo": {
+            "count": family_count,
+            "groupId": fam.get("groupId").and_then(|v| v.as_str()).unwrap_or(""),
+            "groupName": fam.get("groupName").and_then(|v| v.as_str()).unwrap_or(""),
+            "memberCount": fam.get("memberCount").and_then(|v| v.as_i64()).unwrap_or(0),
+            "fetchedAt": fam.get("fetchedAt").and_then(|v| v.as_str()).unwrap_or(""),
+        },
+        "familyToken": {
+            "present": tok.present,
+            "ok": tok.ok,
+            "expired": tok.expired,
+            "expAt": if tok.exp != 0 { crate::util::iso_from_millis(tok.exp * 1000) } else { String::new() },
+            "steamId": tok.steam_id,
+            "error": tok.error,
+        },
+        "groups": plan.group_views.iter().map(|g| json!({ "name": g.name, "count": g.appids.len() })).collect::<Vec<_>>(),
+        "allGroupNames": db.get("groups").and_then(|v| v.as_array()).map(|arr| arr.iter().filter_map(|g| g.get("name").cloned()).collect::<Vec<_>>()).unwrap_or_default(),
+        "pendingNew": pending_new,
+        "pendingGrouped": pending_grouped,
+        "ignoredGames": ignored_list,
+        "overview": build_overview(&db, &config),
+        "regroupPlan": db.get("regroupPlan").filter(|v| v.is_object()).cloned().unwrap_or(Value::Null),
+        "applies": applies,
+        "backups": backups,
+        "history": history,
+        "warnings": db.get("warnings").cloned().unwrap_or_else(|| json!([])),
+        "config": config,
+    })
+}
+
+/// 便捷：给测试或路由用，模拟 Node 的 buildState() 直接返回对象。
+pub fn build_state_default() -> Value {
+    build_state(&crate::app::data_dir())
+}
+
+#[allow(dead_code)]
+fn _unused(_: HashMap<i64, i64>) {}

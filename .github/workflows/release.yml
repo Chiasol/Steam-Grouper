@@ -1,4 +1,4 @@
-name: Release portable zip
+name: Release single exe
 
 on:
   push:
@@ -11,58 +11,42 @@ permissions:
 jobs:
   release:
     runs-on: windows-latest
-    timeout-minutes: 20
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
         with:
-          node-version: 22
-          cache: npm
-      - run: npm ci
-      - run: npm test
-      - name: 打包便携包（内置 Node.js 运行时）
+          workspaces: rust
+      - name: 测试
+        run: cargo test --manifest-path rust/Cargo.toml
+      - name: 构建单文件 exe（前端资源内嵌）
+        run: cargo build --release --manifest-path rust/Cargo.toml -p sg-server
+      - name: 生成发布文件与校验值
         shell: pwsh
         run: |
           $ErrorActionPreference = 'Stop'
-          $stage = "stage/steam-grouper"
-          New-Item -ItemType Directory -Force -Path $stage | Out-Null
-          Copy-Item server,public,launcher.ps1,start.bat,README.md,package.json,package-lock.json,node_modules -Destination $stage -Recurse
-          # 便携包只面向 Windows x64，去掉其它平台的原生预编译文件
-          Get-ChildItem (Join-Path $stage 'node_modules/classic-level/prebuilds') -Directory |
-            Where-Object { $_.Name -ne 'win32-x64' } | Remove-Item -Recurse -Force
-
-          # 下载与构建环境同版本的 Node 官方 win-x64 运行时，放入包内 runtime/
-          $nodeVer = (node -p "process.version")   # 例如 v22.23.4
-          $nodeZip = "node-$nodeVer-win-x64.zip"
-          Invoke-WebRequest -Uri "https://nodejs.org/dist/$nodeVer/$nodeZip" -OutFile $nodeZip
-          Expand-Archive -Path $nodeZip -DestinationPath node-runtime -Force
-          $runtimeDir = Join-Path $stage 'runtime'
-          New-Item -ItemType Directory -Force -Path $runtimeDir | Out-Null
-          $src = "node-runtime/node-$nodeVer-win-x64"
-          Copy-Item (Join-Path $src 'node.exe') $runtimeDir
-          Copy-Item (Join-Path $src 'LICENSE') $runtimeDir
-          $bundledVer = (& (Join-Path $runtimeDir 'node.exe') -v | Out-String).Trim()
-          if ($bundledVer -ne $nodeVer) { throw "内置 Node 运行时校验失败：$bundledVer != $nodeVer" }
-          Write-Host "内置 Node 运行时：$nodeVer"
-
           $suffix = if ('${{ github.ref_type }}' -eq 'tag') { '${{ github.ref_name }}' } else { 'dev' }
-          $zipName = "steam-grouper-portable-$suffix.zip"
-          if (Test-Path $zipName) { Remove-Item $zipName -Force }
-          Compress-Archive -Path $stage -DestinationPath $zipName -Force
-          Get-FileHash -Path $zipName -Algorithm SHA256 | ForEach-Object { "$($_.Hash.ToLower())  $zipName" } | Set-Content -Path "$zipName.sha256" -Encoding ascii
-          Get-ChildItem -Filter 'steam-grouper-portable-*' | ForEach-Object { Write-Host $_.Name $_.Length }
+          $exeName = "Steam-Grouper-$suffix.exe"
+          Copy-Item rust/target/release/sg-server.exe $exeName -Force
+          Get-FileHash -Path $exeName -Algorithm SHA256 | ForEach-Object { "$($_.Hash.ToLower())  $exeName" } | Set-Content -Path "$exeName.sha256" -Encoding ascii
+          Get-ChildItem -File -Filter 'Steam-Grouper-*' | ForEach-Object { Write-Host $_.Name $_.Length }
       - uses: actions/upload-artifact@v4
         with:
-          name: steam-grouper-portable
+          name: steam-grouper-release
           path: |
-            steam-grouper-portable-*.zip
-            steam-grouper-portable-*.zip.sha256
-      - name: 发布 Release
+            Steam-Grouper-*.exe
+            Steam-Grouper-*.exe.sha256
+      - name: 发布 Release（同名标签会覆盖旧 Release）
         if: startsWith(github.ref, 'refs/tags/')
         shell: pwsh
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          $zip = Get-ChildItem -Filter 'steam-grouper-portable-*.zip' | Select-Object -First 1
-          if (-not $zip) { throw '找不到便携包 zip' }
-          gh release create ${{ github.ref_name }} $zip.FullName "$($zip.FullName).sha256" --title "Steam 分组 AI 助手 ${{ github.ref_name }}" --notes-file .github/release-notes.md
+          $tag = '${{ github.ref_name }}'
+          gh release delete $tag --yes 2>$null
+          if ($LASTEXITCODE -ne 0) { Write-Host "没有旧 Release，直接创建" }
+          Start-Sleep -Seconds 2
+          $exe = Get-ChildItem -Filter 'Steam-Grouper-*.exe' | Select-Object -First 1
+          if (-not $exe) { throw '找不到发布产物（exe）' }
+          gh release create $tag $exe.FullName "$($exe.FullName).sha256" --title "Steam 分组 AI 助手 $tag" --notes-file .github/release-notes.md

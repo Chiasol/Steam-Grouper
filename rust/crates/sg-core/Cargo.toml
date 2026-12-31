@@ -1,0 +1,15 @@
+[package]
+name = "sg-core"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Steam 分组工具核心：配置、扫描、建议、写入、撤销与重分组"
+
+[dependencies]
+serde.workspace = true
+serde_json.workspace = true
+tokio.workspace = true
+reqwest.workspace = true
+sha1.workspace = true
+base64.workspace = true
+regex.workspace = true

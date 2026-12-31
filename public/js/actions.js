@@ -9,6 +9,7 @@ import {
   copyText,
   fmtTime,
   setPill,
+  sleep,
   EXAMPLE_RULES,
 } from './core.js';
 import {
@@ -27,12 +28,15 @@ import {
 
 /* ---------------- Steam 状态与扫描弹窗 ---------------- */
 export async function refreshSteamPill() {
+  if (ui.quitting) return;
   try {
     const r = await fetch('/api/steam-status').then((x) => x.json());
+    if (ui.quitting) return;
     setPill(r.running);
     if (ui.modalWanted) handleModalSteam(r.running);
   } catch {
     const p = $('#steamPill');
+    if (!p) return;
     p.className = 'pill pill-idle';
     p.textContent = '本地服务未响应';
   }
@@ -131,15 +135,29 @@ export async function cancelCurrentJob() {
 async function pollJob(id, kind = 'scan') {
   ui.currentJob = { id, kind };
   showCancelJob(true);
+  let fails = 0;
   while (ui.polling) {
-    await new Promise((r) => setTimeout(r, 650));
+    await sleep(650);
+    if (!ui.polling) break;
     let res;
     try {
       res = await api('/api/job?id=' + encodeURIComponent(id));
-    } catch {
+      fails = 0;
+    } catch (e) {
+      // 任务不存在 / 已过期（通常是服务重启或任务已被清理）：停止轮询，避免空转
+      if (e.status === 404 || ++fails >= 5) {
+        ui.polling = false;
+        ui.currentJob = null;
+        showCancelJob(false);
+        setScanUI(false);
+        toast(e.status === 404 ? '任务已结束或服务已重启，请重新发起任务' : e.message, true);
+        await refreshState();
+        return false;
+      }
       continue;
     }
-    const job = res.job;
+    const job = res && res.job;
+    if (!job) continue;
     setScanUI(true, job.message || '处理中…', job.pct || 0);
     if (!job.done) continue;
 
@@ -694,6 +712,12 @@ export async function restoreBackup(backupId, btn) {
 
 /* ---------------- 设置保存 / 测试 / 导入导出 / 重置 ---------------- */
 export async function saveSettings() {
+  const btn = $('#btnSaveTop');
+  const oldLabel = btn ? btn.textContent : '';
+  if (btn) {
+    btn.disabled = true;
+    btn.textContent = '保存中…';
+  }
   try {
     const body = settingsPayload();
     const r = await api('/api/settings', body);
@@ -704,6 +728,11 @@ export async function saveSettings() {
     toast('设置已保存');
   } catch (e) {
     toast(e.message, true);
+  } finally {
+    if (btn && btn.isConnected) {
+      btn.disabled = false;
+      btn.textContent = oldLabel;
+    }
   }
 }
 
@@ -832,15 +861,17 @@ export async function importSettingsFile(file) {
 export async function quitApp() {
   if (
     !confirm(
-      '退出 Steam 分组 AI 助手？\n\n退出后后台服务会停止，本页面不能再操作；下次右键工具目录里的「launcher.ps1」→「使用 PowerShell 运行」即可重新打开。',
+      '退出 Steam 分组 AI 助手？\n\n退出后后台服务会停止，本页面不能再操作；下次重新运行程序即可再次打开。',
     )
   )
     return;
   try {
+    ui.quitting = true;
     await api('/api/shutdown', {});
     document.body.innerHTML =
-      '<div class="bye-card"><h1>Steam 分组 AI 助手已退出</h1><p>后台服务已经停止，可以关闭这个页面了。</p><p>下次右键工具目录里的「launcher.ps1」→「使用 PowerShell 运行」即可重新打开；如果页面上有没来得及保存的设置修改，需要重新打开后再改。</p></div>';
+      '<div class="bye-card"><h1>Steam 分组 AI 助手已退出</h1><p>后台服务已经停止，可以关闭这个页面了。</p><p>下次重新运行程序即可再次打开；如果页面上有没来得及保存的设置修改，需要重新打开后再改。</p></div>';
   } catch (e) {
+    ui.quitting = false;
     toast(e.message, true);
   }
 }

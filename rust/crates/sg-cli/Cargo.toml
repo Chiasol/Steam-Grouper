@@ -1,0 +1,14 @@
+[package]
+name = "sg-cli"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Steam 分组工具垂直切片命令行（状态 / 写入 / 撤销 / 恢复备份）"
+
+[[bin]]
+name = "sg-cli"
+path = "src/main.rs"
+
+[dependencies]
+sg-core = { path = "../sg-core" }
+serde_json.workspace = true
