@@ -69,10 +69,9 @@ pub fn import_config_from_file(payload: &Value, current: &Config) -> ImportOutco
         None => obj,
     };
 
-    if let Some(e) = raw.get("engine").and_then(|v| v.as_str()) {
-        if e == "llm" || e == "rules" {
-            clean.insert("engine".into(), json!(e));
-        }
+    // 只保留 AI 大模型引擎：旧导出文件里的 engine（含 "rules"）导入后统一为 llm。
+    if raw.get("engine").is_some() {
+        clean.insert("engine".into(), json!("llm"));
     }
     if let Some(l) = raw.get("llm").and_then(|v| v.as_object()) {
         let mut llm = Map::new();
@@ -95,13 +94,6 @@ pub fn import_config_from_file(payload: &Value, current: &Config) -> ImportOutco
             llm.insert("apiKey".into(), json!(key));
         }
         clean.insert("llm".into(), Value::Object(llm));
-    }
-    if let Some(r) = raw.get("rules").and_then(|v| v.as_object()) {
-        let mut rules = Map::new();
-        if let Some(v) = r.get("minScore") {
-            rules.insert("minScore".into(), v.clone());
-        }
-        clean.insert("rules".into(), Value::Object(rules));
     }
     if let Some(s) = raw.get("scan").and_then(|v| v.as_object()) {
         clean.insert("scan".into(), Value::Object(s.clone()));

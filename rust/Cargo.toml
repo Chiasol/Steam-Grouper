@@ -1,9 +1,9 @@
 [workspace]
 resolver = "2"
-members = ["crates/sg-core", "crates/sg-cli", "crates/sg-server"]
+members = ["crates/sg-core", "crates/sg-cli", "crates/sg-gui"]
 
 [workspace.package]
-version = "2.0.0"
+version = "3.0.0"
 edition = "2021"
 license = "MIT"
 
@@ -12,7 +12,6 @@ serde = { version = "1", features = ["derive"] }
 serde_json = { version = "1", features = ["preserve_order"] }
 tokio = { version = "1", features = ["rt-multi-thread", "macros", "net", "io-util", "time", "sync", "process", "signal", "fs"] }
 reqwest = { version = "0.12", default-features = false, features = ["json", "native-tls", "gzip"] }
-axum = "0.8"
 sha1 = "0.10"
 base64 = "0.22"
 regex = "1"

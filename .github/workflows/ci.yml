@@ -8,7 +8,7 @@ on:
 jobs:
   test:
     runs-on: windows-latest
-    timeout-minutes: 30
+    timeout-minutes: 45
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
@@ -17,10 +17,5 @@ jobs:
           workspaces: rust
       - name: Rust 单元与集成测试
         run: cargo test --manifest-path rust/Cargo.toml
-      - name: 构建单文件服务
-        run: cargo build --release --manifest-path rust/Cargo.toml -p sg-server
-      - uses: actions/setup-node@v4
-        with:
-          node-version: 22
-      - name: 端到端冒烟（无头 Edge）
-        run: node scripts/e2e-smoke.mjs
+      - name: 构建桌面版（release）
+        run: cargo build --release --manifest-path rust/Cargo.toml -p sg-gui

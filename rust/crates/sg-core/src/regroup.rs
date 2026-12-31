@@ -1157,11 +1157,12 @@ pub async fn generate_regroup_plan_data(
     } else {
         live.base_sig.clone()
     };
+    let provider = crate::config::provider_label(&llm);
     let plan = json!({
         "id": short_id(),
         "createdAt": now_iso(),
         "rules": rules,
-        "engine": "llm",
+        "engine": provider,
         "model": llm.model,
         "baseSig": base_sig,
         "librarySig": library_signature(db),
@@ -1188,12 +1189,6 @@ fn validate_regroup_config(config: &Config) -> Result<(), SgError> {
         return Err(SgError::new(
             "NEED_STEAM_ID",
             "还没有填写 SteamID64。请先到「设置」填写并扫描一次。",
-        ));
-    }
-    if config.engine != "llm" {
-        return Err(SgError::new(
-            "NEED_LLM",
-            "「按规则重置并重新分组」需要大模型：请到「设置 → 建议引擎」切到「大模型」并填好接口，再回来生成方案。",
         ));
     }
     if config.llm.base_url.trim().is_empty() || config.llm.model.trim().is_empty() {

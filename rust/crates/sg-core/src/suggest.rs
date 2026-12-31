@@ -7,11 +7,11 @@ use std::sync::Arc;
 use serde_json::Value;
 use tokio::sync::watch;
 
-use crate::config::Config;
+use crate::config::{provider_label, Config};
 use crate::error::SgError;
 use crate::llm::{
-    call_llm, is_lazy_keep, parse_suggestion_payload, rules_suggest, GamePrompt, GroupExample,
-    GroupPrompt, RuleGroup, RuleMeta, Suggestion,
+    call_llm, is_lazy_keep, parse_suggestion_payload, GamePrompt, GroupExample, GroupPrompt,
+    Suggestion,
 };
 use crate::metadata::meta_of;
 use crate::naming::{analyze_naming_style, naming_issue, GroupNameAllocator};
@@ -38,52 +38,15 @@ fn ordered_members(group: &GroupView, owned_map: &HashMap<i64, OwnedGame>) -> Ve
     ids
 }
 
-/// 每组按时长取前 6 款作为样本（规则引擎与兜底判断用）。
-pub fn top_members(group_views: &[GroupView], owned_map: &HashMap<i64, OwnedGame>) -> Vec<RuleGroup> {
-    group_views
-        .iter()
-        .map(|g| RuleGroup {
-            name: g.name.clone(),
-            members: ordered_members(g, owned_map).into_iter().take(6).collect(),
-        })
-        .collect()
-}
-
-fn meta_from_prompt(c: &GamePrompt) -> Option<RuleMeta> {
-    if c.genres.is_empty() && c.tags.is_empty() {
-        None
-    } else {
-        Some(RuleMeta {
-            genres: c.genres.clone(),
-            tags: c.tags.clone(),
-        })
-    }
-}
-
-fn meta_from_db(db: &Value, id: i64) -> Option<RuleMeta> {
-    let m = meta_of(db, id)?;
-    let arr = |key: &str| -> Vec<String> {
-        m.get(key)
-            .and_then(|v| v.as_array())
-            .map(|a| a.iter().filter_map(|s| s.as_str().map(|s| s.to_string())).collect())
-            .unwrap_or_default()
-    };
-    Some(RuleMeta {
-        genres: arr("genres"),
-        tags: arr("tags"),
-    })
-}
-
 async fn repair_lazy_keeps(
     config: &Config,
-    db: &Value,
     batch: &[GamePrompt],
     parsed: &mut HashMap<i64, Suggestion>,
     groups_for_prompt: &[GroupPrompt],
     group_views: &[GroupView],
-    owned_map: &HashMap<i64, OwnedGame>,
     cancel: Option<watch::Receiver<bool>>,
 ) -> Result<(), SgError> {
+    let provider = provider_label(&config.llm);
     let by_id: HashMap<i64, &GamePrompt> = batch.iter().map(|c| (c.appid, c)).collect();
     let mut violators: Vec<&GamePrompt> = Vec::new();
     for (appid, r) in parsed.iter() {
@@ -119,35 +82,12 @@ async fn repair_lazy_keeps(
         });
         if let Some(r) = fixed {
             let mut r2 = r.clone();
-            r2.engine = "llm".into();
+            r2.engine = provider.clone();
             parsed.insert(c.appid, r2);
         } else {
             still.push(c);
         }
     }
-    if still.is_empty() {
-        return Ok(());
-    }
-
-    let min_score = config.rules.min_score;
-    let groups_arg = top_members(group_views, owned_map);
-    let mut metas: HashMap<i64, RuleMeta> = HashMap::new();
-    for c in &still {
-        if let Some(m) = meta_from_prompt(c) {
-            metas.insert(c.appid, m);
-        }
-    }
-    for g in &groups_arg {
-        for id in &g.members {
-            if !metas.contains_key(id) {
-                if let Some(m) = meta_from_db(db, *id) {
-                    metas.insert(*id, m);
-                }
-            }
-        }
-    }
-    let still_owned: Vec<GamePrompt> = still.iter().map(|c| (*c).clone()).collect();
-    let res = rules_suggest(&still_owned, &groups_arg, &metas, min_score);
     for c in &still {
         let cur = c.current_groups.first().cloned().unwrap_or_default();
         let old = parsed.get(&c.appid).cloned().unwrap_or(Suggestion {
@@ -158,46 +98,21 @@ async fn repair_lazy_keeps(
             reason: String::new(),
             engine: String::new(),
         });
-        let rr = res.get(&c.appid);
-        let uses_rule = rr
-            .map(|r| !r.group.is_empty() && !c.current_groups.iter().any(|g| g == &r.group))
-            .unwrap_or(false);
-        if uses_rule {
-            let r = rr.unwrap();
-            parsed.insert(
-                c.appid,
-                Suggestion {
-                    appid: c.appid,
-                    group: r.group.clone(),
-                    is_new_group: r.is_new_group,
-                    confidence: "low".into(),
-                    reason: format!("当前分组「{}」未必贴合；{}", cur, r.reason)
-                        .chars()
-                        .take(160)
-                        .collect(),
-                    engine: "llm".into(),
-                },
-            );
-        } else {
-            let tail = match rr {
-                Some(r) if !r.group.is_empty() => r.reason.clone(),
-                _ => {
-                    "暂时没有足够资料判断更合适的分组，请手动确认或新建分组".to_string()
-                }
-            };
-            parsed.insert(
-                c.appid,
-                Suggestion {
-                    confidence: "low".into(),
-                    reason: format!("当前分组「{}」未必贴合；{}", cur, tail)
-                        .chars()
-                        .take(160)
-                        .collect(),
-                    engine: "llm".into(),
-                    ..old
-                },
-            );
-        }
+        parsed.insert(
+            c.appid,
+            Suggestion {
+                confidence: "low".into(),
+                reason: format!(
+                    "当前分组「{}」未必贴合；暂时没有足够资料判断更合适的分组，请手动确认或新建分组",
+                    cur
+                )
+                .chars()
+                .take(160)
+                .collect(),
+                engine: provider.clone(),
+                ..old
+            },
+        );
     }
     Ok(())
 }
@@ -211,6 +126,7 @@ pub async fn repair_new_group_names(
     group_views: &[GroupView],
     cancel: Option<watch::Receiver<bool>>,
 ) -> Result<(), SgError> {
+    let provider = provider_label(&config.llm);
     let names: Vec<String> = group_views.iter().map(|g| g.name.clone()).collect();
     let style = analyze_naming_style(&names);
     let mut bad: Vec<(i64, String, String)> = Vec::new();
@@ -256,7 +172,7 @@ pub async fn repair_new_group_names(
             continue;
         }
         let mut r2 = r.clone();
-        r2.engine = "llm".into();
+        r2.engine = provider.clone();
         parsed.insert(*appid, r2);
     }
     Ok(())
@@ -287,26 +203,12 @@ pub fn build_groups_for_prompt(
         .collect()
 }
 
-/// 规则引擎需要每组代表性游戏的标签，也排进资料补全队列。
-pub fn meta_order_for(
-    candidates: &[GamePrompt],
-    config: &Config,
-    group_views: &[GroupView],
-    owned_map: &HashMap<i64, OwnedGame>,
-) -> Vec<i64> {
+/// 需要补全资料的游戏（去重，保持候选顺序）。
+pub fn meta_order_for(candidates: &[GamePrompt]) -> Vec<i64> {
     let mut order: Vec<i64> = Vec::new();
     for c in candidates {
         if !order.contains(&c.appid) {
             order.push(c.appid);
-        }
-    }
-    if config.engine != "llm" {
-        for g in group_views {
-            for m in ordered_members(g, owned_map).into_iter().take(6) {
-                if !order.contains(&m) {
-                    order.push(m);
-                }
-            }
         }
     }
     order
@@ -355,8 +257,9 @@ where
         .collect();
 
     let group_names: Vec<String> = group_views.iter().map(|g| g.name.clone()).collect();
+    let provider = provider_label(&config.llm);
 
-    if config.engine == "llm" {
+    {
         let batch_size = config.scan.batch_size.clamp(5, 40) as usize;
         let batches: Vec<&[GamePrompt]> = enriched.chunks(batch_size).collect();
         let mut alloc = GroupNameAllocator::new(&group_names, false);
@@ -378,12 +281,10 @@ where
                         Ok(mut m) => {
                             repair_lazy_keeps(
                                 config,
-                                db,
                                 batch,
                                 &mut m,
                                 &groups_for_prompt,
                                 group_views,
-                                owned_map,
                                 cancel.clone(),
                             )
                             .await?;
@@ -426,40 +327,10 @@ where
                         is_new_group: is_new,
                         confidence: r.confidence.clone(),
                         reason: r.reason.clone(),
-                        engine: "llm".into(),
+                        engine: provider.clone(),
                     },
                 );
             }
-        }
-    } else {
-        let min_score = config.rules.min_score;
-        let groups_arg = top_members(group_views, owned_map);
-        let mut metas: HashMap<i64, RuleMeta> = HashMap::new();
-        let mut need: Vec<i64> = enriched.iter().map(|c| c.appid).collect();
-        for g in &groups_arg {
-            need.extend(g.members.iter().copied());
-        }
-        for id in need {
-            if let Some(m) = meta_from_db(db, id) {
-                metas.insert(id, m);
-            }
-        }
-        let res = rules_suggest(&enriched, &groups_arg, &metas, min_score);
-        let mut alloc = GroupNameAllocator::new(&group_names, false);
-        for (appid, r) in res {
-            if r.group.is_empty() {
-                results.insert(appid, r);
-                continue;
-            }
-            let (group, is_new) = alloc.normalize(&r.group);
-            results.insert(
-                appid,
-                Suggestion {
-                    group,
-                    is_new_group: is_new,
-                    ..r
-                },
-            );
         }
     }
     Ok((results, errors))

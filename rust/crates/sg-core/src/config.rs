@@ -57,21 +57,6 @@ impl Default for LlmConfig {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
-pub struct RulesConfig {
-    #[serde(default = "default_min_score")]
-    pub min_score: f64,
-}
-fn default_min_score() -> f64 {
-    0.1
-}
-impl Default for RulesConfig {
-    fn default() -> Self {
-        Self { min_score: 0.1 }
-    }
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
 pub struct ScanConfig {
     #[serde(default = "default_grouped_per_run")]
     pub grouped_per_run: u32,
@@ -139,8 +124,6 @@ pub struct Config {
     #[serde(default)]
     pub llm: LlmConfig,
     #[serde(default)]
-    pub rules: RulesConfig,
-    #[serde(default)]
     pub scan: ScanConfig,
     #[serde(default = "default_ignore_collections")]
     pub ignore_collections: Vec<String>,
@@ -166,7 +149,6 @@ impl Default for Config {
             family_token: String::new(),
             engine: "llm".into(),
             llm: LlmConfig::default(),
-            rules: RulesConfig::default(),
             scan: ScanConfig::default(),
             ignore_collections: default_ignore_collections(),
             regroup: RegroupConfig {
@@ -273,11 +255,6 @@ fn patch_config(base: &Config, patch: &Value) -> Config {
             *dst = strip_ws(&v);
         }
     }
-    if let Some(e) = str_field(p, "engine") {
-        if e == "llm" || e == "rules" {
-            cfg.engine = e;
-        }
-    }
     if let Some(l) = obj_of(p, "llm") {
         for (key, dst) in [
             ("baseUrl", &mut cfg.llm.base_url),
@@ -300,13 +277,6 @@ fn patch_config(base: &Config, patch: &Value) -> Config {
         }
         if l.contains_key("timeoutMs") {
             cfg.llm.timeout_ms = clamp_int(l.get("timeoutMs"), 10_000.0, 600_000.0, cfg.llm.timeout_ms as f64) as u64;
-        }
-    }
-    if let Some(r) = obj_of(p, "rules") {
-        if r.contains_key("minScore") {
-            if let Some(s) = json_number(r.get("minScore")) {
-                cfg.rules.min_score = s.clamp(0.0, 1.0);
-            }
         }
     }
     if let Some(s) = obj_of(p, "scan") {
@@ -347,6 +317,8 @@ fn patch_config(base: &Config, patch: &Value) -> Config {
             cfg.network.proxy = v.trim().chars().take(200).collect();
         }
     }
+    // 3.x 起只保留 AI 大模型分组：旧配置里的「标签规则」引擎一律迁移为 llm。
+    cfg.engine = "llm".into();
     cfg
 }
 
@@ -485,9 +457,6 @@ pub fn save_db(data_dir: &Path, db: &Value) -> Result<(), SgError> {
 
 /// 引擎签名：决定「什么时候该重新生成新游戏建议」的一部分。
 pub fn engine_signature(config: &Config) -> String {
-    if config.engine == "rules" {
-        return format!("v2:rules:{}", js_num_string(config.rules.min_score));
-    }
     let l = &config.llm;
     let joined = [&l.base_url, &l.model, &l.system_prompt, &l.user_prompt_template, &l.extra_rules]
         .map(|s| s.as_str())
@@ -499,11 +468,43 @@ pub fn engine_signature(config: &Config) -> String {
     format!("v2:llm:{}", &hex[..12])
 }
 
-fn js_num_string(n: f64) -> String {
-    if n.fract() == 0.0 {
-        format!("{}", n as i64)
-    } else {
-        format!("{}", n)
+fn host_of(base_url: &str) -> String {
+    let s = base_url.trim();
+    let s = s.split("://").nth(1).unwrap_or(s);
+    let authority = s.split(['/', '?', '#']).next().unwrap_or("");
+    let host = authority.rsplit('@').next().unwrap_or(authority);
+    host.to_string()
+}
+
+/// 由接口地址推断 AI 服务商名称（用于「来源：DeepSeek」这类界面展示）。
+///
+/// 常见服务商返回品牌名，其它地址返回域名（去掉 `www.`）；未填地址时返回「AI 大模型」。
+pub fn provider_label(llm: &LlmConfig) -> String {
+    let host = host_of(&llm.base_url);
+    if host.is_empty() {
+        return "AI 大模型".into();
+    }
+    let lower = host.to_ascii_lowercase();
+    let known = match lower.as_str() {
+        "api.deepseek.com" => Some("DeepSeek"),
+        "api.openai.com" => Some("OpenAI"),
+        "dashscope.aliyuncs.com" => Some("通义千问"),
+        "api.moonshot.cn" => Some("Kimi"),
+        "api.siliconflow.cn" => Some("硅基流动"),
+        "127.0.0.1:11434" | "localhost:11434" => Some("本地 Ollama"),
+        "openrouter.ai" => Some("OpenRouter"),
+        "api.groq.com" => Some("Groq"),
+        "api.x.ai" => Some("xAI"),
+        "open.bigmodel.cn" => Some("智谱 GLM"),
+        "ark.cn-beijing.volces.com" => Some("火山方舟"),
+        "api.minimaxi.com" | "api.minimax.chat" => Some("MiniMax"),
+        "api.mistral.ai" => Some("Mistral"),
+        "generativelanguage.googleapis.com" => Some("Google Gemini"),
+        _ => None,
+    };
+    match known {
+        Some(name) => name.to_string(),
+        None => host.strip_prefix("www.").unwrap_or(&host).to_string(),
     }
 }
 
@@ -512,4 +513,35 @@ pub fn sha1_hex(text: &str) -> String {
     let mut h = Sha1::new();
     h.update(text.as_bytes());
     h.finalize().iter().map(|b| format!("{:02x}", b)).collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn provider_label_maps_known_providers() {
+        let mut l = LlmConfig::default();
+        l.base_url = "https://api.deepseek.com/v1".into();
+        assert_eq!(provider_label(&l), "DeepSeek");
+        l.base_url = "https://dashscope.aliyuncs.com/compatible-mode/v1".into();
+        assert_eq!(provider_label(&l), "通义千问");
+        l.base_url = "http://127.0.0.1:11434/v1".into();
+        assert_eq!(provider_label(&l), "本地 Ollama");
+        l.base_url = "http://localhost:11434/v1".into();
+        assert_eq!(provider_label(&l), "本地 Ollama");
+        l.base_url = "https://www.example.com/v1".into();
+        assert_eq!(provider_label(&l), "example.com");
+        l.base_url = "".into();
+        assert_eq!(provider_label(&l), "AI 大模型");
+    }
+
+    #[test]
+    fn legacy_rules_engine_is_migrated_to_llm() {
+        let cfg = merge_config(&Config::default(), &json!({ "engine": "rules" }));
+        assert_eq!(cfg.engine, "llm");
+        assert_eq!(engine_signature(&cfg), engine_signature(&Config::default()));
+        let saved = merge_config(&cfg, &json!({ "engine": "rules" }));
+        assert_eq!(saved.engine, "llm");
+    }
 }

@@ -12,7 +12,7 @@ use crate::family::family_token_info;
 use crate::naming::GroupNameAllocator;
 use crate::net::get_proxy_info;
 use crate::overview::{build_overview, header_url};
-use crate::planner::{compute_pending, transient_hint, Group, OwnedGame, PendingGame};
+use crate::planner::{cmp_name, compute_pending, transient_hint, Group, OwnedGame, PendingGame};
 use crate::steam::detect_steam_id;
 use crate::steam_write::is_steam_running;
 
@@ -235,6 +235,29 @@ pub fn build_state(data_dir: &Path) -> Value {
         })
         .unwrap_or_default();
 
+    // 现有分组：与「分组总览」保持同一排序规则（名称不区分大小写比较），
+    // 不沿用 Steam 收藏夹里的原始顺序，避免待处理页的分组标签顺序混乱。
+    let mut group_briefs: Vec<(&str, usize)> = plan
+        .group_views
+        .iter()
+        .map(|g| (g.name.as_str(), g.appids.len()))
+        .collect();
+    group_briefs.sort_by(|a, b| cmp_name(a.0, b.0));
+    let groups_json: Vec<Value> = group_briefs
+        .iter()
+        .map(|(name, count)| json!({ "name": name, "count": count }))
+        .collect();
+    let mut all_group_names: Vec<String> = db
+        .get("groups")
+        .and_then(|v| v.as_array())
+        .map(|arr| {
+            arr.iter()
+                .filter_map(|g| g.get("name").and_then(|n| n.as_str()).map(|s| s.to_string()))
+                .collect()
+        })
+        .unwrap_or_default();
+    all_group_names.sort_by(|a, b| cmp_name(a, b));
+
     let fam = fam_meta.cloned().unwrap_or(Value::Null);
     json!({
         "ok": true,
@@ -245,7 +268,7 @@ pub fn build_state(data_dir: &Path) -> Value {
         "detectedSteamId": detect_steam_id(),
         "setup": {
             "steamConfigured": !config.steam_id64.is_empty() && !config.steam_api_key.is_empty(),
-            "llmConfigured": config.engine == "rules" || (!config.llm.base_url.is_empty() && !config.llm.model.is_empty()),
+            "llmConfigured": !config.llm.base_url.is_empty() && !config.llm.model.is_empty(),
             "hasGroups": !group_names.is_empty(),
         },
         "network": get_proxy_info(),
@@ -274,8 +297,8 @@ pub fn build_state(data_dir: &Path) -> Value {
             "steamId": tok.steam_id,
             "error": tok.error,
         },
-        "groups": plan.group_views.iter().map(|g| json!({ "name": g.name, "count": g.appids.len() })).collect::<Vec<_>>(),
-        "allGroupNames": db.get("groups").and_then(|v| v.as_array()).map(|arr| arr.iter().filter_map(|g| g.get("name").cloned()).collect::<Vec<_>>()).unwrap_or_default(),
+        "groups": groups_json,
+        "allGroupNames": all_group_names,
         "pendingNew": pending_new,
         "pendingGrouped": pending_grouped,
         "ignoredGames": ignored_list,
@@ -296,3 +319,62 @@ pub fn build_state_default() -> Value {
 
 #[allow(dead_code)]
 fn _unused(_: HashMap<i64, i64>) {}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// 待处理页「现有分组」与分组总览使用同一排序规则：名称升序，不受 Steam 收藏夹原始顺序影响。
+    #[test]
+    fn state_groups_are_sorted_like_overview() {
+        let dir = std::env::temp_dir().join(format!(
+            "sg-state-sort-{}-{}",
+            std::process::id(),
+            crate::util::now_ms()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        let db = json!({
+            "games": {
+                "10": { "name": "Game A", "playtime": 1 },
+                "11": { "name": "Game B", "playtime": 2 },
+                "12": { "name": "Game C", "playtime": 3 },
+                "13": { "name": "Game D", "playtime": 4 },
+            },
+            "groups": [
+                { "name": "12 | Humble Pile", "appids": [12] },
+                { "name": "07 | Metroidvania", "appids": [10] },
+                { "name": "02 | Survival", "appids": [11] },
+                { "name": "01 | Action", "appids": [13] },
+            ],
+        });
+        std::fs::write(dir.join("db.json"), db.to_string()).unwrap();
+
+        let st = build_state(&dir);
+        let _ = std::fs::remove_dir_all(&dir);
+
+        let names: Vec<&str> = st["groups"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|g| g["name"].as_str().unwrap())
+            .collect();
+        assert_eq!(names, ["01 | Action", "02 | Survival", "07 | Metroidvania", "12 | Humble Pile"]);
+
+        let all: Vec<&str> = st["allGroupNames"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|n| n.as_str().unwrap())
+            .collect();
+        assert_eq!(all, names);
+
+        // 与分组总览的分组顺序一致
+        let ov_names: Vec<&str> = st["overview"]["groups"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|g| g["name"].as_str().unwrap())
+            .collect();
+        assert_eq!(ov_names, names);
+    }
+}

@@ -1,4 +1,4 @@
-//! 运行时路径约定：数据目录（config.json / db.json / backups）与前端静态目录。
+//! 运行时路径约定：数据目录（config.json / db.json / backups）。
 
 use std::path::PathBuf;
 
@@ -25,23 +25,6 @@ pub fn data_dir() -> PathBuf {
     std::env::current_dir()
         .unwrap_or_else(|_| PathBuf::from("."))
         .join("data")
-}
-
-/// 前端静态目录：SG_PUBLIC_DIR → 可执行文件旁 public/ → 当前目录 public/。
-pub fn public_dir() -> PathBuf {
-    if let Ok(v) = std::env::var("SG_PUBLIC_DIR") {
-        let t = v.trim();
-        if !t.is_empty() {
-            return PathBuf::from(t);
-        }
-    }
-    let beside = exe_dir().join("public");
-    if beside.is_dir() {
-        return beside;
-    }
-    std::env::current_dir()
-        .unwrap_or_else(|_| PathBuf::from("."))
-        .join("public")
 }
 
 /// 备份根目录（默认 <数据目录>/backups）。

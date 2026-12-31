@@ -11,7 +11,7 @@ permissions:
 jobs:
   release:
     runs-on: windows-latest
-    timeout-minutes: 30
+    timeout-minutes: 45
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
@@ -20,15 +20,15 @@ jobs:
           workspaces: rust
       - name: 测试
         run: cargo test --manifest-path rust/Cargo.toml
-      - name: 构建单文件 exe（前端资源内嵌）
-        run: cargo build --release --manifest-path rust/Cargo.toml -p sg-server
+      - name: 构建桌面版单文件 exe
+        run: cargo build --release --manifest-path rust/Cargo.toml -p sg-gui
       - name: 生成发布文件与校验值
         shell: pwsh
         run: |
           $ErrorActionPreference = 'Stop'
           $suffix = if ('${{ github.ref_type }}' -eq 'tag') { '${{ github.ref_name }}' } else { 'dev' }
           $exeName = "Steam-Grouper-$suffix.exe"
-          Copy-Item rust/target/release/sg-server.exe $exeName -Force
+          Copy-Item rust/target/release/sg-gui.exe $exeName -Force
           Get-FileHash -Path $exeName -Algorithm SHA256 | ForEach-Object { "$($_.Hash.ToLower())  $exeName" } | Set-Content -Path "$exeName.sha256" -Encoding ascii
           Get-ChildItem -File -Filter 'Steam-Grouper-*' | ForEach-Object { Write-Host $_.Name $_.Length }
       - uses: actions/upload-artifact@v4

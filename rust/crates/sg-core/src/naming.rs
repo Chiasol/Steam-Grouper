@@ -87,34 +87,6 @@ pub fn is_generic_tag(tag: &str) -> bool {
     GENERIC_TAGS.iter().any(|g| *g == t)
 }
 
-fn en_genre(zh: &str) -> Option<&'static str> {
-    Some(match zh {
-        "动作" => "Action",
-        "冒险" => "Adventure",
-        "休闲" => "Casual",
-        "独立" => "Indie",
-        "大型多人在线" => "MMO",
-        "竞速" => "Racing",
-        "角色扮演" => "RPG",
-        "模拟" => "Simulation",
-        "体育" => "Sports",
-        "策略" => "Strategy",
-        "抢先体验" => "Early Access",
-        "免费开玩" => "Free to Play",
-        "动作角色扮演" => "Action RPG",
-        "动作冒险" => "Action Adventure",
-        "动画制作与建模" => "Animation",
-        "设计与插画" => "Design",
-        "教育" => "Education",
-        "游戏开发" => "Game Development",
-        "音频制作" => "Audio Production",
-        "软件培训" => "Software",
-        "实用工具" => "Utilities",
-        "视频制作" => "Video Production",
-        _ => return None,
-    })
-}
-
 fn has_cjk(s: &str) -> bool {
     cjk_re().is_match(s)
 }
@@ -798,102 +770,7 @@ pub fn naming_issue(name: &str, style: &NamingStyle) -> Option<String> {
     None
 }
 
-/// 规则引擎按命名规律起新组名。
-pub fn pick_new_group_name(
-    genres: &[String],
-    tags: &[String],
-    existing_names: &[String],
-    style: &NamingStyle,
-) -> String {
-    let names: Vec<String> = existing_names.iter().map(|n| n.trim().to_string()).filter(|n| !n.is_empty()).collect();
-    let taken: Vec<String> = names.iter().map(|n| normalize_group_key(n)).collect();
-    let is_taken = |n: &str| n.is_empty() || taken.iter().any(|k| *k == normalize_group_key(n));
-    let genre_list: Vec<&str> = genres.iter().map(|g| g.trim()).filter(|g| !g.is_empty()).collect();
-    let distinct_tags: Vec<&str> = tags
-        .iter()
-        .map(|t| t.trim())
-        .filter(|t| !t.is_empty())
-        .filter(|t| !is_generic_tag(t) && !has_cjk(t) && has_latin(t))
-        .collect();
-
-    let use_zh = style.language == "zh" || (style.language == "mixed" && style.pure_zh > style.pure_en);
-
-    let with_series = |name: &str| -> String {
-        match &style.series {
-            Some(s) if !name.is_empty() => {
-                let core = strip_series_prefix(name);
-                let prefix = format_series_prefix(s, s.next);
-                let cand = format!("{}{}", prefix, core);
-                if is_taken(&cand) {
-                    name.to_string()
-                } else {
-                    cand
-                }
-            }
-            _ => name.to_string(),
-        }
-    };
-
-    if use_zh || style.language == "unknown" {
-        let base = if let Some(g) = genre_list.first() {
-            format!("{}类", g)
-        } else if let Some(t) = distinct_tags.first() {
-            format!("{}类", t)
-        } else {
-            return String::new();
-        };
-        return with_series(&if is_taken(&base) { format!("{}（新）", base) } else { base });
-    }
-
-    // 英文（或混合但英文为主）
-    let mut singles: Vec<String> = Vec::new();
-    for t in &distinct_tags {
-        singles.push(title_en(t));
-    }
-    for g in &genre_list {
-        if let Some(e) = en_genre(g) {
-            singles.push(e.to_string());
-        }
-    }
-    let mut uniq: Vec<String> = Vec::new();
-    for s in singles {
-        if !s.is_empty() && !has_cjk(&s) && !uniq.contains(&s) {
-            uniq.push(s);
-        }
-    }
-    if uniq.is_empty() {
-        return String::new();
-    }
-    if let Some(first) = uniq.iter().find(|s| !is_taken(s)) {
-        return with_series(first);
-    }
-    let glue = if style.connectors["&"] > 0 {
-        " & "
-    } else if style.connectors["/"] > 0 {
-        " / "
-    } else if style.connectors["+"] > 0 {
-        " + "
-    } else {
-        " "
-    };
-    for i in 0..uniq.len() {
-        for j in (i + 1)..uniq.len() {
-            let combo = format!("{}{}{}", uniq[i], glue, uniq[j]);
-            if !is_taken(&combo) {
-                return with_series(&combo);
-            }
-        }
-    }
-    for k in 2..10 {
-        let cand = format!("{} {}", uniq[0], k);
-        if !is_taken(&cand) {
-            return with_series(&cand);
-        }
-    }
-    with_series(&uniq[0])
-}
-
-/// 分组名分配器：把模型 / 规则给出的原始组名规范化到当前现有分组体系。
+/// 分组名分配器：把模型给出的原始组名规范化到当前现有分组体系。
 pub struct GroupNameAllocator {
     pub style: NamingStyle,
     pub existing_names: Vec<String>,

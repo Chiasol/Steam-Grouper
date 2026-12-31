@@ -308,65 +308,6 @@ pub fn build_overview(db: &Value, config: &Config) -> Value {
     })
 }
 
-pub fn stats_description(db: &Value, appids: &[i64]) -> String {
-    let mut genre_count: HashMap<String, usize> = HashMap::new();
-    let mut tag_count: HashMap<String, usize> = HashMap::new();
-    let mut with_meta = 0usize;
-    for id in appids {
-        let Some(m) = db
-            .get("metaCache")
-            .and_then(|c| c.get(id.to_string()))
-            .and_then(|v| v.as_object())
-        else {
-            continue;
-        };
-        if m.get("failed").and_then(|v| v.as_bool()).unwrap_or(false) {
-            continue;
-        }
-        with_meta += 1;
-        if let Some(arr) = m.get("genres").and_then(|v| v.as_array()) {
-            for g in arr {
-                if let Some(s) = g.as_str() {
-                    *genre_count.entry(s.to_string()).or_insert(0) += 1;
-                }
-            }
-        }
-        if let Some(arr) = m.get("tags").and_then(|v| v.as_array()) {
-            for t in arr.iter().take(8) {
-                if let Some(s) = t.as_str() {
-                    *tag_count.entry(s.to_string()).or_insert(0) += 1;
-                }
-            }
-        }
-    }
-    if with_meta == 0 {
-        return format!(
-            "共 {} 款游戏；暂时没有足够的类型/标签资料来自动概括。",
-            appids.len()
-        );
-    }
-    let top = |map: &HashMap<String, usize>, n: usize| -> Vec<String> {
-        let mut v: Vec<(&String, &usize)> = map.iter().collect();
-        v.sort_by(|a, b| b.1.cmp(a.1));
-        v.into_iter().take(n).map(|(k, _)| k.clone()).collect()
-    };
-    let mut parts = Vec::new();
-    let genres = top(&genre_count, 3);
-    let tags = top(&tag_count, 5);
-    if !genres.is_empty() {
-        parts.push(format!("主要类型：{}", genres.join("、")));
-    }
-    if !tags.is_empty() {
-        parts.push(format!("常见标签：{}", tags.join("、")));
-    }
-    format!(
-        "共 {} 款游戏（{} 款有标签资料），{}。",
-        appids.len(),
-        with_meta,
-        parts.join("；")
-    )
-}
-
 pub const DESCRIBE_SYSTEM_PROMPT: &str = r#"你是 Steam 游戏库整理助手。用户会给出他现有的自定义分组，以及每个分组里已拥有的游戏名单（含商店类型、标签、简介）。
 请为每个分组写一段「分类描述」，帮用户核对这个组实际收的是什么游戏。
 要求：
@@ -831,31 +772,6 @@ pub async fn describe_groups_job(
         });
     }
 
-    let mut meta_used = 0u32;
-    let mut meta_truncated = false;
-    let now = iso_now();
-
-    if config.engine != "llm" {
-        job.update("desc", 55.0, "按标签统计生成分类描述…");
-        for g in &targets {
-            let desc = stats_description(db, &g.appids);
-            set_profile(db, &g.name, |p| {
-                p.insert("description".into(), json!(desc));
-                p.insert("descSource".into(), json!("stats"));
-                p.insert("descAt".into(), json!(now));
-                p.insert("descSig".into(), json!(member_sig(&g.appids)));
-            });
-        }
-        if persist {
-            save_db(data_dir, db)?;
-        }
-        return Ok(DescribeOutcome {
-            message: format!("已为 {} 个分组生成分类描述（标签统计）", targets.len()),
-            meta_used,
-            meta_truncated,
-        });
-    }
-
     if !llm_ready(config) {
         return Err(SgError::new(
             "NEED_LLM",
@@ -879,8 +795,8 @@ pub async fn describe_groups_job(
         meta_budget,
     )
     .await?;
-    meta_used = used;
-    meta_truncated = truncated;
+    let meta_used = used;
+    let meta_truncated = truncated;
 
     // 分组多时分批请求
     const DESCRIBE_BATCH_SIZE: usize = 8;
@@ -924,12 +840,13 @@ pub async fn describe_groups_job(
     }
     job.update("desc", 92.0, "保存分类描述…");
     let now = iso_now();
+    let provider = crate::config::provider_label(&config.llm);
     for g in &targets {
         if let Some(desc) = map.get(&g.name) {
             let sig = member_sig(&g.appids);
             set_profile(db, &g.name, |p| {
                 p.insert("description".into(), json!(desc));
-                p.insert("descSource".into(), json!("llm"));
+                p.insert("descSource".into(), json!(provider));
                 p.insert("descAt".into(), json!(now));
                 p.insert("descSig".into(), json!(sig));
             });
@@ -996,12 +913,6 @@ pub async fn analyze_group_job(job: &JobHandle, name: &str, expectation: &str) -
     }
     let data_dir = crate::app::data_dir();
     let config = load_config(&data_dir);
-    if config.engine != "llm" {
-        return Err(SgError::new(
-            "NEED_LLM",
-            "「按预期重新分类」需要大模型：请到「设置」把引擎切到「大模型」并填写接口地址、模型名与 API Key。",
-        ));
-    }
     if !llm_ready(&config) {
         return Err(SgError::new(
             "NEED_LLM",
@@ -1080,13 +991,14 @@ pub async fn analyze_group_job(job: &JobHandle, name: &str, expectation: &str) -
     } else {
         parsed_desc.clone()
     };
+    let provider = crate::config::provider_label(&config.llm);
     set_profile(&mut db, &group_name, |p| {
         let prof_desc = p.get("description").and_then(|v| v.as_str()).unwrap_or("").to_string();
         p.insert("expectation".into(), json!(exp));
         p.insert("expectationAt".into(), json!(now));
         if !parsed_desc.is_empty() {
             p.insert("description".into(), json!(parsed_desc));
-            p.insert("descSource".into(), json!("llm"));
+            p.insert("descSource".into(), json!(provider));
             p.insert("descAt".into(), json!(now));
             p.insert("descSig".into(), json!(m_sig));
         }
@@ -1099,7 +1011,7 @@ pub async fn analyze_group_job(job: &JobHandle, name: &str, expectation: &str) -
                 "members": parsed.get("members").cloned().unwrap_or(json!([])),
                 "newGames": parsed.get("newGames").cloned().unwrap_or(json!([])),
                 "at": now,
-                "engine": "llm",
+                "engine": provider,
                 "sig": analysis_sig(&m_sig, &exp),
             }),
         );

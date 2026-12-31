@@ -527,6 +527,27 @@ pub async fn get_text(
     }
 }
 
+/// GET 原始字节（图片等小文件）。非 2xx 时返回空字节，由调用方按状态码处理。
+/// 走全局代理配置，与其它网络请求保持一致。
+pub async fn get_bytes(url: &str, timeout_ms: u64) -> Result<(u16, Vec<u8>), SgError> {
+    let c = client()?;
+    let resp = c
+        .request(reqwest::Method::GET, url)
+        .timeout(Duration::from_millis(timeout_ms.max(1000)))
+        .send()
+        .await
+        .map_err(|e| SgError::new("NETWORK", net_error_reason(&e)))?;
+    let status = resp.status().as_u16();
+    if !(200..300).contains(&status) {
+        return Ok((status, Vec::new()));
+    }
+    let bytes = resp
+        .bytes()
+        .await
+        .map_err(|e| SgError::new("NETWORK", net_error_reason(&e)))?;
+    Ok((status, bytes.to_vec()))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

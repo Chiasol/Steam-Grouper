@@ -1,0 +1,23 @@
+[package]
+name = "sg-gui"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Steam 分组 AI 助手桌面界面（iced）"
+
+[[bin]]
+name = "sg-gui"
+path = "src/main.rs"
+
+[dependencies]
+sg-core = { path = "../sg-core" }
+iced = { version = "0.14", features = ["tokio", "image", "svg", "advanced"] }
+tokio.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+rfd = "0.15"
+chrono = { version = "0.4", default-features = false, features = ["clock", "std"] }
+
+[dev-dependencies]
+# 仅用于测试：验证内嵌子集字体在只有它们时也能按族名+字重正确匹配
+fontdb = "0.23"

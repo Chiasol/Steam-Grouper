@@ -1,4 +1,4 @@
-//! Steam 分组工具核心库（Rust 重写版）。
+//! Steam 分组工具核心库（Rust）。
 
 pub mod app;
 pub mod appnames;
@@ -21,7 +21,6 @@ pub mod planner;
 pub mod prompts;
 pub mod regroup;
 pub mod scan;
-pub mod security;
 pub mod state;
 pub mod steam;
 pub mod steam_write;

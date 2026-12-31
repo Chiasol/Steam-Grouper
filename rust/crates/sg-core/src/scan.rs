@@ -90,10 +90,10 @@ async fn perform_scan(job: &JobHandle, force: bool) -> Result<(), SgError> {
             "还没有填写 Steam Web API Key，请先到「设置」里填写。",
         ));
     }
-    if config.engine == "llm" && (config.llm.base_url.trim().is_empty() || config.llm.model.trim().is_empty()) {
+    if config.llm.base_url.trim().is_empty() || config.llm.model.trim().is_empty() {
         return Err(SgError::new(
             "NEED_LLM",
-            "大模型配置不完整（缺少接口地址或模型名称）。请到「设置」里补全，或把引擎改为「标签规则」。",
+            "AI 模型配置不完整（缺少接口地址或模型名称）。请到「设置」里补全。",
         ));
     }
 
@@ -251,7 +251,7 @@ async fn perform_scan(job: &JobHandle, force: bool) -> Result<(), SgError> {
     let mut meta_used = 0u32;
     let mut meta_truncated = false;
     let prompts: Vec<GamePrompt> = to_generate.iter().map(|c| game_prompt_from(c, &db)).collect();
-    let meta_order = meta_order_for(&prompts, &config, &plan.group_views, &owned_map);
+    let meta_order = meta_order_for(&prompts);
     if !meta_order.is_empty() {
         job.update("meta", 42.0, "补全游戏资料（商店类型/标签）…");
         let budget = config.scan.meta_per_run;
@@ -272,7 +272,8 @@ async fn perform_scan(job: &JobHandle, force: bool) -> Result<(), SgError> {
     job.throw_if_cancelled()?;
     job.update("suggest", 72.0, "生成分组建议…");
     let prompts: Vec<GamePrompt> = to_generate.iter().map(|c| game_prompt_from(c, &db)).collect();
-    let engine_label = if config.engine == "llm" { "大模型" } else { "标签规则" };
+    let engine_label = crate::config::provider_label(&config.llm);
+    let provider = engine_label.clone();
     let j3 = job.clone();
     let (results, errors) = generate_suggestions(
         &config,
@@ -288,7 +289,7 @@ async fn perform_scan(job: &JobHandle, force: bool) -> Result<(), SgError> {
                 "suggest",
                 pct,
                 &format!(
-                    "正在用{}生成建议（第 {}/{} 批）…",
+                    "正在用 {} 生成建议（第 {}/{} 批）…",
                     engine_label,
                     (i + 1).min(total),
                     total
@@ -319,7 +320,7 @@ async fn perform_scan(job: &JobHandle, force: bool) -> Result<(), SgError> {
                 "isNewGroup": r.is_new_group,
                 "confidence": if r.confidence.is_empty() { "low" } else { &r.confidence },
                 "reason": r.reason,
-                "engine": if r.engine.is_empty() { &config.engine } else { &r.engine },
+                "engine": if r.engine.is_empty() { provider.as_str() } else { r.engine.as_str() },
                 "sig": sig,
                 "createdAt": now,
                 "source": "generated",
@@ -364,7 +365,7 @@ async fn perform_scan(job: &JobHandle, force: bool) -> Result<(), SgError> {
     let run = json!({
         "id": new_run_id(),
         "at": now,
-        "engine": config.engine,
+        "engine": provider,
         "owned": library.len(),
         "familyCount": family_count,
         "newCount": plan.new_games.len(),
@@ -529,7 +530,7 @@ pub async fn resuggest_appid(appid: i64) -> Result<Value, SgError> {
         desc: String::new(),
     };
 
-    let order = meta_order_for(&[candidate.clone()], &config, &plan.group_views, &owned_map);
+    let order = meta_order_for(&[candidate.clone()]);
     if let Some(cache) = db.get_mut("metaCache").and_then(|v| v.as_object_mut()) {
         for id in &order {
             let failed = cache
@@ -604,7 +605,7 @@ pub async fn resuggest_appid(appid: i64) -> Result<Value, SgError> {
                     "isNewGroup": r.is_new_group,
                     "confidence": if r.confidence.is_empty() { "low" } else { &r.confidence },
                     "reason": r.reason,
-                    "engine": if r.engine.is_empty() { &config.engine } else { &r.engine },
+                    "engine": if r.engine.is_empty() { crate::config::provider_label(&config.llm) } else { r.engine.clone() },
                     "sig": sig,
                     "createdAt": now,
                     "source": "generated",
